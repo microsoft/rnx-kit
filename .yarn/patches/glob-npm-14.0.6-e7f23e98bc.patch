@@ -1,0 +1,29 @@
+diff --git a/package.json b/package.json
+index 1e5ab2fde8682ea9680ca91b1b1f61e6dba56e40..ce07f13b8c2bd2caa80ce5bc9379037216ba358d 100644
+--- a/package.json
++++ b/package.json
+@@ -21,8 +21,8 @@
+       }
+     }
+   },
+-  "main": "./dist/commonjs/index.min.js",
+-  "module": "./dist/esm/index.min.js",
++  "main": "./dist/commonjs/index.js",
++  "module": "./dist/esm/index.js",
+   "types": "./dist/commonjs/index.d.ts",
+   "exports": {
+     "./package.json": "./package.json",
+@@ -39,11 +39,11 @@
+     ".": {
+       "import": {
+         "types": "./dist/esm/index.d.ts",
+-        "default": "./dist/esm/index.min.js"
++        "default": "./dist/esm/index.js"
+       },
+       "require": {
+         "types": "./dist/commonjs/index.d.ts",
+-        "default": "./dist/commonjs/index.min.js"
++        "default": "./dist/commonjs/index.js"
+       }
+     }
+   },

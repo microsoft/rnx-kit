@@ -20,7 +20,8 @@
     "typescript": "catalog:"
   },
   "resolutions": {
-    "@expressive-code/core/postcss-nested": "^7.0.2"
+    "@expressive-code/core/postcss-nested": "^7.0.2",
+    "fsevents/node-gyp": "ignore:"
   },
   "engines": {
     "node": ">=22.12"
