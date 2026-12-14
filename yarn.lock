@@ -10865,11 +10865,11 @@ __metadata:
   linkType: hard
 
 "git-url-parse@npm:^16.0.0":
-  version: 16.1.0
-  resolution: "git-url-parse@npm:16.1.0"
+  version: 16.1.1
+  resolution: "git-url-parse@npm:16.1.1"
   dependencies:
     git-up: "npm:^8.1.0"
-  checksum: 10c0/b8f5ebcbd5b2baf9f1bb77a217376f0247c47fe1d42811ccaac3015768eebb0759a59051f758e50e70adf5c67ae059d1975bf6b750164f36bfd39138d11b940b
+  checksum: 10c0/a0d55115b017d2a1dca071459117a47f69c635441b385bc8db5c0757265c55902fef62930fb88217746164703589551988f6b24c914c2ba91b598fcf2854a774
   languageName: node
   linkType: hard
 
