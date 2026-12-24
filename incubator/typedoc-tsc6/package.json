@@ -17,7 +17,7 @@
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
-    "typedoc": "^0.28.0",
+    "typedoc": "patch:typedoc@npm%3A0.28.20#~/.yarn/patches/typedoc-npm-0.28.20-92d0a89709.patch",
     "typescript": "catalog:compat"
   },
   "engines": {
