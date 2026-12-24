@@ -16110,7 +16110,7 @@ __metadata:
   version: 5.7.3
   resolution: "semver@npm:5.7.3"
   bin:
-    semver: ./bin/semver
+    semver: bin/semver
   checksum: 10c0/46308a549dd9d9b9dd2b89c47acce5905e81d456d1e105880c07f31a93469fcd4416c9b6cf437cbcad22093ba8371bca2ad6c4a874c6f073af3500645f236979
   languageName: node
   linkType: hard
@@ -16119,7 +16119,7 @@ __metadata:
   version: 6.3.2
   resolution: "semver@npm:6.3.2"
   bin:
-    semver: ./bin/semver.js
+    semver: bin/semver.js
   checksum: 10c0/210073b9a7ca6e854ae003d2a735937ac9bce09b34975f28e1dd4c9fce41c1ebfa11aa2babf25ed72c1c79037db39ef7cfba441d05888d558745f47becc14c8f
   languageName: node
   linkType: hard
