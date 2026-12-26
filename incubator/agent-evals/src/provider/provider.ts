@@ -341,12 +341,14 @@ async function replay(
 
   const workingTree = endCommit === "WORKING_TREE";
   const head = workingTree ? "HEAD" : endCommit;
-  try {
-    await git(root, ["merge-base", "--is-ancestor", baseCommit, head]);
-  } catch (_) {
-    throw new Error(
-      `Branch '${branch}' does not contain start commit ${baseCommit} of session ${session.id}`
-    );
+  if (branch !== session.branch) {
+    try {
+      await git(root, ["merge-base", "--is-ancestor", baseCommit, head]);
+    } catch (_) {
+      throw new Error(
+        `Branch '${branch}' does not contain start commit ${baseCommit} of session ${session.id}`
+      );
+    }
   }
 
   const forkCommit = await forkPoint(root, config, branch, baseCommit, head);
