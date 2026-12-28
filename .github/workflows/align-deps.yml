@@ -21,7 +21,7 @@ jobs:
         with:
           filter: blob:none
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: yarn
@@ -67,7 +67,7 @@ jobs:
       - name: Generate token for submitting pull requests
         id: app-token
         if: ${{ steps.find-release-candidate.outputs.found != '' }}
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.PRIVATE_KEY }}
@@ -76,7 +76,7 @@ jobs:
       - name: Create or update pull request
         id: create-pull-request
         if: ${{ steps.find-release-candidate.outputs.found != '' }}
-        uses: peter-evans/create-pull-request@15733dbdfeedb4f7fdb73d13c6f5ac83b710fab8 # v8.1.2
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ steps.app-token.outputs.token }}
           commit-message: "fix(align-deps): ${{ steps.changeset.outputs.message }}"
