@@ -66,7 +66,7 @@
     "package-json": "^10.0.0",
     "prompts": "^2.4.0",
     "recast": "^0.23.0",
-    "semver": "^7.0.0",
+    "semver": "^7.8.6",
     "yargs": "catalog:"
   },
   "engines": {
