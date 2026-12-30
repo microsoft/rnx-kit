@@ -9,7 +9,7 @@ function commitStagedChanges(): () => void {
     return () => undefined;
   }
 
-  gitSync("commit", "--message", `"[${BUILD_ID}] changes to be committed"`);
+  gitSync("commit", "--message", `[${BUILD_ID}] changes to be committed`);
   return () => gitSync("reset", "--soft", "@^");
 }
 
@@ -19,11 +19,7 @@ function commitUnstagedChanges(): () => void {
   }
 
   gitSync("add", "--all");
-  gitSync(
-    "commit",
-    "--message",
-    `"[${BUILD_ID}] changes not staged for commit"`
-  );
+  gitSync("commit", "--message", `[${BUILD_ID}] changes not staged for commit`);
   return () => gitSync("reset", "--mixed", "@^");
 }
 
@@ -37,7 +33,7 @@ function generateBranchName(): string {
 
   const now = new Date();
   const year = now.getUTCFullYear();
-  const month = ensureDoubleDigit(now.getUTCMonth());
+  const month = ensureDoubleDigit(now.getUTCMonth() + 1);
   const date = ensureDoubleDigit(now.getUTCDate());
   const hours = ensureDoubleDigit(now.getUTCHours());
   const minutes = ensureDoubleDigit(now.getUTCMinutes());
@@ -103,7 +99,7 @@ export async function pushCurrentChanges(
 
   const { status } = await git("push", "--set-upstream", upstream, buildBranch);
   if (status !== 0) {
-    deleteBranch(buildBranch);
+    await deleteBranch(buildBranch);
     return false;
   }
 

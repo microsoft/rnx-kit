@@ -86,14 +86,18 @@
     "git-url-parse": "^16.0.0",
     "ora": "^8.0.0",
     "qrcode": "catalog:",
-    "yargs": "catalog:"
+    "tar-stream": "^3.3.0",
+    "yargs": "catalog:",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@rnx-kit/scripts": "workspace:*",
     "@rnx-kit/tsconfig": "workspace:*",
     "@types/node": "catalog:",
     "@types/qrcode": "catalog:",
-    "@types/yargs": "catalog:"
+    "@types/yargs": "catalog:",
+    "@types/yauzl": "^3.4.0",
+    "js-yaml": "catalog:"
   },
   "engines": {
     "node": ">=20.18"

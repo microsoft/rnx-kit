@@ -1,7 +1,9 @@
-import { deepEqual, equal } from "node:assert/strict";
+import { deepEqual, equal, rejects } from "node:assert/strict";
 import * as fs from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { afterEach, describe, it } from "node:test";
 import { URL, fileURLToPath } from "node:url";
+import { pack } from "tar-stream";
 import { extract, untar, unzip } from "../src/archive.ts";
 
 function fixturePath(artifact: string): string {
@@ -54,7 +56,8 @@ describe("archive", () => {
     "/Contents/Resources/en.lproj/Main.strings",
   ];
 
-  const MACOS_ARTIFACTS = [MACOS_ARTIFACT_APP, MACOS_ARTIFACT_TAR];
+  const ZIP_COPY = fixturePath("-artifact.zip");
+  const MACOS_ARTIFACTS = [MACOS_ARTIFACT_APP, MACOS_ARTIFACT_TAR, ZIP_COPY];
 
   afterEach(() => {
     for (const file of MACOS_ARTIFACTS) {
@@ -72,13 +75,98 @@ describe("archive", () => {
     deepEqual(find(MACOS_ARTIFACT_APP).sort(), MACOS_ARTIFACT_APP_LISTING);
   });
 
+  it("extracts a ZIP with a leading dash in its filename", async () => {
+    fs.copyFileSync(MACOS_ARTIFACT_ZIP, ZIP_COPY);
+    equal(await unzip(ZIP_COPY), MACOS_ARTIFACT_TAR);
+    equal(await untar(MACOS_ARTIFACT_TAR), MACOS_ARTIFACT_APP);
+    deepEqual(find(MACOS_ARTIFACT_APP).sort(), MACOS_ARTIFACT_APP_LISTING);
+  });
+
+  it("rejects a ZIP link before writing the entry", async () => {
+    const zip = fs.readFileSync(MACOS_ARTIFACT_ZIP);
+    const centralDirectory = zip.indexOf("PK\x01\x02");
+    // The upper 16 bits of the external attributes store the Unix file mode.
+    zip.writeUInt16LE(0o120777, centralDirectory + 40);
+    fs.writeFileSync(ZIP_COPY, zip);
+    await rejects(unzip(ZIP_COPY), /Unsupported zip entry/);
+    equal(fs.existsSync(MACOS_ARTIFACT_TAR), false);
+  });
+
+  it("rejects parent components in ZIP paths", async () => {
+    const zip = fs.readFileSync(MACOS_ARTIFACT_ZIP);
+    zip.write("../", zip.lastIndexOf("macos-artifact.tar"));
+    fs.writeFileSync(ZIP_COPY, zip);
+    await rejects(unzip(ZIP_COPY));
+    equal(fs.existsSync(MACOS_ARTIFACT_TAR), false);
+  });
+
+  it("returns the package folder when the ZIP omits directory entries", async () => {
+    const zip = fs.readFileSync(MACOS_ARTIFACT_ZIP);
+    zip.write("App/Deployment.xml", zip.lastIndexOf("macos-artifact.tar"));
+    fs.writeFileSync(ZIP_COPY, zip);
+    const app = fixturePath("App/");
+    try {
+      equal(await unzip(ZIP_COPY), app);
+      deepEqual(find(app), ["/Deployment.xml"]);
+    } finally {
+      fs.rmSync(`${app}Deployment.xml`, { force: true });
+      fs.rmdirSync(app);
+    }
+  });
+
+  for (const type of ["symlink", "link"] as const) {
+    it(`rejects an out-of-bundle tar ${type} before extracting files`, async () => {
+      const tar = pack();
+      tar.entry({ name: "ReactTestApp.app/Info.plist" }, "data");
+      tar.entry({
+        name: "ReactTestApp.app/Resources",
+        type,
+        linkname: "../other",
+      });
+      tar.finalize();
+      await pipeline(tar, fs.createWriteStream(MACOS_ARTIFACT_TAR));
+      await rejects(untar(MACOS_ARTIFACT_TAR), /Invalid artifact path/);
+      equal(fs.existsSync(MACOS_ARTIFACT_APP), false);
+    });
+  }
+
   it(
-    "extracts zip archives with unzip",
-    { skip: process.platform !== "darwin" },
+    "preserves app executables and framework links",
+    { skip: process.platform === "win32" },
     async () => {
-      equal(await unzip(MACOS_ARTIFACT_ZIP), MACOS_ARTIFACT_TAR);
-      equal(await untar(MACOS_ARTIFACT_TAR), MACOS_ARTIFACT_APP);
-      deepEqual(find(MACOS_ARTIFACT_APP).sort(), MACOS_ARTIFACT_APP_LISTING);
+      const tar = pack();
+      tar.entry(
+        { name: "ReactTestApp.app/Versions/A/App", mode: 0o755 },
+        "app"
+      );
+      tar.entry({
+        name: "ReactTestApp.app/Versions/Current",
+        type: "symlink",
+        linkname: "A",
+      });
+      tar.entry({
+        name: "ReactTestApp.app/App",
+        type: "symlink",
+        linkname: "Versions/Current/App",
+      });
+      tar.entry({
+        name: "ReactTestApp.app/Libraries/App",
+        type: "symlink",
+        linkname: "../App",
+      });
+      tar.entry({
+        name: "ReactTestApp.app/Resources/aux.png",
+        type: "link",
+        linkname: "ReactTestApp.app/Versions/A/App",
+      });
+      tar.finalize();
+      await pipeline(tar, fs.createWriteStream(MACOS_ARTIFACT_TAR));
+      const app = await untar(MACOS_ARTIFACT_TAR);
+      equal(app, MACOS_ARTIFACT_APP);
+      equal(fs.readFileSync(`${app}App`, "utf8"), "app");
+      equal(fs.readFileSync(`${app}Libraries/App`, "utf8"), "app");
+      equal(fs.readFileSync(`${app}Resources/aux.png`, "utf8"), "app");
+      fs.accessSync(`${app}App`, fs.constants.X_OK);
     }
   );
 });

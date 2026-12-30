@@ -13,7 +13,7 @@ An experimental tool for building your apps in the cloud.
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/en/download/) LTS 18.12 or greater
+- [Node.js](https://nodejs.org/en/download/) 20.18 or greater
 
 | Feature                      | Android | iOS | macOS | Windows |
 | :--------------------------- | :-----: | :-: | :---: | :-----: |
@@ -38,6 +38,11 @@ Target platform to build for.
 
 Supported platforms are `android`, `ios`, `macos`, `windows`.
 
+### `--architecture` (optional)
+
+Use `arm64` or `x64` for Windows and iOS simulator builds. Defaults to `arm64`
+on ARM64 hosts and `x64` otherwise.
+
 ### `--deploy` (optional)
 
 Where builds should be deployed from. For how to configure your app distribution
@@ -59,7 +64,7 @@ Defaults to `simulator`.
 
 ### `--package-manager` (optional)
 
-Binary name of the package manager used in the current repo.
+Package manager to use in the current repo: `npm`, `pnpm`, or `yarn`.
 
 Defaults to `npm`, `pnpm`, or `yarn` if detected.
 
@@ -137,6 +142,14 @@ module.exports = (config: Partial<Config>): DistributionPlugin => {
 
 ## GitHub Actions
 
+The first run copies the workflow to `.github/workflows/rnx-build.yml`. To
+update an existing workflow, merge changes from `workflows/github.yml` in
+`@rnx-kit/build` into that file.
+
+Local builds replace the previous download and extracted app in
+`<project-root>/<platform>/rnx-build/latest`. Keep this folder for build
+outputs only.
+
 ### Personal Access Token
 
 To use `@rnx-kit/build` with GitHub Actions, you need to make a fine-grained
@@ -154,11 +167,11 @@ write**. Create a JSON config file and paste in the token like below:
 
 Save the file in one of the following locations depending on your platform:
 
-| Platform | Location                                                 |
-| :------- | :------------------------------------------------------- |
-| macOS    | `$HOME/Library/Preferences/rnx-build-nodejs/config.json` |
-| Windows  | `%AppData%\Roaming\rnx-build-nodejs\config.json`         |
-| Linux    | `$XDG_CONFIG_HOME/rnx-build-nodejs/config.json`          |
+| Platform | Location                                                  |
+| :------- | :-------------------------------------------------------- |
+| macOS    | `$HOME/Library/Preferences/rnx-build/config.json`         |
+| Windows  | `%APPDATA%\rnx-build\Config\config.json`                  |
+| Linux    | `${XDG_CONFIG_HOME:-$HOME/.config}/rnx-build/config.json` |
 
 For how to create a personal access token, see:
 https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/creating-a-personal-access-token

@@ -1,5 +1,6 @@
 import { getKitConfig } from "@rnx-kit/config";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import type {
   Deployment,
   DistributionPlugin,
@@ -23,12 +24,12 @@ function loadPlugin(
   if (deployment === "remote-first" && typeof plugin === "string") {
     const require = createRequire(import.meta.url);
     const modulePath = require.resolve(plugin, { paths: [projectRoot] });
-    return import(modulePath).then((module) => {
-      const plugin: PluginInterface = module.default || module;
-      if (!plugin.distribution) {
+    return import(pathToFileURL(modulePath).href).then((module) => {
+      const loaded: PluginInterface = module.default || module;
+      if (!loaded.distribution) {
         throw new Error(`'${plugin}' is not a valid distribution plugin`);
       }
-      return plugin.distribution(pluginConfig);
+      return loaded.distribution(pluginConfig);
     });
   }
 

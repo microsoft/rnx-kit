@@ -1,5 +1,5 @@
 #!/bin/bash
-set -eox pipefail
+set -eo pipefail
 
 case ${1-} in
   archive)
@@ -9,15 +9,19 @@ case ${1-} in
     # workaround is to use GNU Tar instead. See also:
     #   - https://github.com/actions/cache/issues/403
     #   - https://github.com/actions/virtual-environments/issues/2619
-    gtar -cvf ${archive} -C "$(dirname ${file})" "$(basename ${file})"
-    shasum --algorithm 256 ${archive}
+    gtar -cvf "$archive" -C "$(dirname "$file")" -- "$(basename "$file")"
+    shasum --algorithm 256 -- "$archive"
     ;;
   build-ios)
     shift
     while [[ "$#" -gt 0 ]]; do
       case $1 in
         --archs)
-          archs="ARCHS=$2"
+          case "$2" in
+            x64) archs="ARCHS=x86_64" ;;
+            arm64|x86_64) archs="ARCHS=$2" ;;
+            *) echo "Unsupported architecture"; exit 1 ;;
+          esac
           shift 2
           ;;
         --device-type)
@@ -47,13 +51,13 @@ case ${1-} in
     # startup trying to load Clang sanitizer libraries that would only
     # exist if Xcode was attached.
     xcodebuild -workspace "${xcworkspace}" \
-               -scheme ${scheme} \
+               -scheme "$scheme" \
                -destination "${destination}" \
                -configuration Debug \
                -derivedDataPath DerivedData \
-               -archivePath ${XCARCHIVE_FILE} \
-               ${archs} \
-               ${code_signing} \
+               -archivePath "$XCARCHIVE_FILE" \
+               ${archs:+"$archs"} \
+               ${code_signing:+"$code_signing"} \
                CLANG_ADDRESS_SANITIZER=NO \
                CLANG_UNDEFINED_BEHAVIOR_SANITIZER=NO \
                OTHER_CFLAGS='$(inherited) -fno-sanitize=undefined -fno-sanitize=bounds -fstack-protector-strong' \
@@ -80,7 +84,7 @@ case ${1-} in
     # startup trying to load Clang sanitizer libraries that would only
     # exist if Xcode was attached.
     xcodebuild -workspace "${xcworkspace}" \
-               -scheme ${scheme} \
+               -scheme "$scheme" \
                -configuration Debug \
                -derivedDataPath DerivedData \
                CODE_SIGNING_ALLOWED=NO \
@@ -103,7 +107,7 @@ case ${1-} in
     security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${RUNNER_TEMP}/${KEYCHAIN_FILE}"
 
     security import "${RUNNER_TEMP}/${CERTIFICATE_FILE}" -k "${RUNNER_TEMP}/${KEYCHAIN_FILE}" -t cert -f pkcs12 -P "${P12_PASSWORD}" -A -T '/usr/bin/codesign' -T '/usr/bin/security'
-    security set-key-partition-list -S apple-tool:,apple: -k ${KEYCHAIN_PASSWORD} "${RUNNER_TEMP}/${KEYCHAIN_FILE}" 1> /dev/null
+    security set-key-partition-list -S apple-tool:,apple: -k "${KEYCHAIN_PASSWORD}" "${RUNNER_TEMP}/${KEYCHAIN_FILE}" 1> /dev/null
     security list-keychain -d user -s "${RUNNER_TEMP}/${KEYCHAIN_FILE}" login.keychain
     ;;
   uninstall-certificate)

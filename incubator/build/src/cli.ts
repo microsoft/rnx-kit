@@ -49,7 +49,8 @@ async function main(): Promise<void> {
     .option("architecture", {
       type: "string",
       description: "CPU architecture of the machine running the app",
-      default: process.arch,
+      choices: ["arm64", "x64"],
+      default: process.arch === "arm64" ? "arm64" : "x64",
     })
     .option("deploy", {
       type: "string",
@@ -68,6 +69,7 @@ async function main(): Promise<void> {
       type: "string",
       description:
         "Binary name of the package manager used in the current repo",
+      choices: ["npm", "pnpm", "yarn"],
       default: detectedPackageManager,
       required: !detectedPackageManager,
     })
@@ -102,10 +104,11 @@ async function main(): Promise<void> {
     packageManager: packageManager || "npm",
     platform,
     // `projectRoot` needs to be relative to repository root
-    projectRoot: path.relative(
-      getRepositoryRoot(),
-      path.resolve(process.cwd(), projectRoot)
-    ),
+    projectRoot:
+      path
+        .relative(getRepositoryRoot(), path.resolve(projectRoot))
+        .split(path.sep)
+        .join("/") || ".",
     scheme,
   });
 }

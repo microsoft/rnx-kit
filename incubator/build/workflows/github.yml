@@ -24,6 +24,7 @@ on:
       projectRoot:
         description: Root of the project
         required: true
+        default: "."
       scheme:
         description: The workspace scheme to build (iOS and macOS only)
         default: ReactTestApp
@@ -34,6 +35,28 @@ jobs:
     if: ${{ github.event.inputs.platform == 'android' }}
     runs-on: ubuntu-24.04
     steps:
+      - &validate-inputs
+        name: Validate build inputs
+        shell: bash
+        env:
+          PACKAGE_MANAGER: ${{ inputs.packageManager }}
+          ARCHITECTURE: ${{ inputs.architecture }}
+          DEVICE_TYPE: ${{ inputs.deviceType }}
+          PROJECT_ROOT: ${{ inputs.projectRoot }}
+          SCHEME: ${{ inputs.scheme }}
+        run: |
+          case "$PACKAGE_MANAGER" in npm|pnpm|yarn) ;; *) echo "Unsupported package manager"; exit 1 ;; esac
+          case "$ARCHITECTURE" in arm64|x64) ;; *) echo "Unsupported architecture"; exit 1 ;; esac
+          case "$DEVICE_TYPE" in device|emulator|simulator) ;; *) echo "Unsupported device type"; exit 1 ;; esac
+          project_pattern="^[[:alnum:]_@./+ (),#&'~-]+$"
+          if [[ ! "$PROJECT_ROOT" =~ $project_pattern || "$PROJECT_ROOT" == /* || "/$PROJECT_ROOT/" == */../* ]]; then
+            echo "Expected a repository-relative project root"
+            exit 1
+          fi
+          if [[ -z "$SCHEME" || "$SCHEME" == -* || "$SCHEME" == *$'\n'* || "$SCHEME" == *$'\r'* ]]; then
+            echo "Invalid scheme"
+            exit 1
+          fi
       - name: Checkout
         uses: actions/checkout@v6
       - name: Set up toolchain
@@ -41,8 +64,12 @@ jobs:
         with:
           platform: android
           cache-npm-dependencies: ${{ github.event.inputs.packageManager }}
-      - name: Install npm dependencies
-        run: ${{ github.event.inputs.packageManager }} install
+      - &install-dependencies
+        name: Install npm dependencies
+        shell: bash
+        env:
+          PACKAGE_MANAGER: ${{ inputs.packageManager }}
+        run: '"$PACKAGE_MANAGER" install'
       - name: Build Android app
         run: ./gradlew --no-daemon clean assembleDebug
         shell: bash
@@ -65,6 +92,7 @@ jobs:
       PROVISION_PATH: "Library/MobileDevice/Provisioning Profiles/Provisioning_Profile.mobileprovision"
       XCARCHIVE_FILE: app.xcarchive
     steps:
+      - *validate-inputs
       - name: Checkout
         uses: actions/checkout@v6
       - name: Set up toolchain
@@ -73,8 +101,7 @@ jobs:
           platform: ios
           project-root: ${{ github.event.inputs.projectRoot }}
           cache-npm-dependencies: ${{ github.event.inputs.packageManager }}
-      - name: Install npm dependencies
-        run: ${{ github.event.inputs.packageManager }} install
+      - *install-dependencies
       - name: Install Pods
         run: pod install --project-directory=ios --verbose
         working-directory: ${{ github.event.inputs.projectRoot }}
@@ -85,26 +112,31 @@ jobs:
           BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
-        run: /bin/bash $(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")') install-certificate
+        run: /bin/bash "$(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")')" install-certificate
       - name: Build iOS app
-        run: /bin/bash $(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")') build-ios --scheme ${{ github.event.inputs.scheme }} --device-type ${{ github.event.inputs.deviceType }} --archs ${{ github.event.inputs.architecture }}
+        env:
+          SCHEME: ${{ inputs.scheme }}
+          DEVICE_TYPE: ${{ inputs.deviceType }}
+          ARCHITECTURE: ${{ inputs.architecture }}
+        run: /bin/bash "$(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")')" build-ios --scheme "$SCHEME" --device-type "$DEVICE_TYPE" --archs "$ARCHITECTURE"
         working-directory: ${{ github.event.inputs.projectRoot }}/ios
       - name: Remove Apple signing certificate and provisioning profile
         # Always run this job step, even if previous ones fail. See also
         # https://docs.github.com/en/actions/deployment/deploying-xcode-applications/installing-an-apple-certificate-on-macos-runners-for-xcode-development#required-clean-up-on-self-hosted-runners
         if: ${{ always() && github.event.inputs.deviceType == 'device' }}
-        run: /bin/bash $(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")') uninstall-certificate
+        run: /bin/bash "$(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")')" uninstall-certificate
       - name: Prepare build artifact
         id: prepare-build-artifact
+        env:
+          DISTRIBUTION: ${{ inputs.distribution }}
         run: |
-          if [[ ${{ github.event.inputs.distribution }} == 'local' ]]; then
-            app=$(find ${XCARCHIVE_FILE}/Products/Applications -maxdepth 1 -name '*.app' -type d | head -1)
-            /bin/bash $(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")') archive ios-artifact.tar "${app}"
-            echo 'filename=ios-artifact.tar' >> $GITHUB_OUTPUT
+          if [[ "$DISTRIBUTION" == 'local' ]]; then
+            app=$(find "${XCARCHIVE_FILE}/Products/Applications" -maxdepth 1 -name '*.app' -type d | head -1)
+            /bin/bash "$(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")')" archive ios-artifact.tar "${app}"
+            echo 'filename=ios-artifact.tar' >> "$GITHUB_OUTPUT"
           else
-            xcodebuild -exportArchive -archivePath ${XCARCHIVE_FILE} -exportPath export -exportOptionsPlist ExportOptions.plist 2>&1
-            ipa=$(find export -maxdepth 1 -name '*.ipa' -type d | head -1)
-            echo "filename=${ipa}" >> $GITHUB_OUTPUT
+            xcodebuild -exportArchive -archivePath "$XCARCHIVE_FILE" -exportPath export -exportOptionsPlist ExportOptions.plist 2>&1
+            echo 'filename=export/*.ipa' >> "$GITHUB_OUTPUT"
           fi
         working-directory: ${{ github.event.inputs.projectRoot }}/ios
       - name: Upload build artifact
@@ -120,6 +152,7 @@ jobs:
     if: ${{ github.event.inputs.platform == 'macos' }}
     runs-on: macos-14
     steps:
+      - *validate-inputs
       - name: Checkout
         uses: actions/checkout@v6
       - name: Set up toolchain
@@ -128,19 +161,20 @@ jobs:
           platform: macos
           project-root: ${{ github.event.inputs.projectRoot }}
           cache-npm-dependencies: ${{ github.event.inputs.packageManager }}
-      - name: Install npm dependencies
-        run: ${{ github.event.inputs.packageManager }} install
+      - *install-dependencies
       - name: Install Pods
         run: pod install --project-directory=macos --verbose
         working-directory: ${{ github.event.inputs.projectRoot }}
       - name: Build macOS app
-        run: /bin/bash $(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")') build-macos --scheme ${{ github.event.inputs.scheme }}
+        env:
+          SCHEME: ${{ inputs.scheme }}
+        run: /bin/bash "$(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")')" build-macos --scheme "$SCHEME"
         working-directory: ${{ github.event.inputs.projectRoot }}/macos
       - name: Prepare build artifact
         run: |
           output_path=DerivedData/Build/Products
           app=$(find ${output_path} -maxdepth 2 -name '*.app' -type d | head -1)
-          /bin/bash $(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")') archive macos-artifact.tar "${app}"
+          /bin/bash "$(node --print 'require.resolve("@rnx-kit/build/scripts/build-apple")')" archive macos-artifact.tar "${app}"
         working-directory: ${{ github.event.inputs.projectRoot }}/macos
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
@@ -155,6 +189,7 @@ jobs:
     if: ${{ github.event.inputs.platform == 'windows' }}
     runs-on: windows-2022
     steps:
+      - *validate-inputs
       - name: Checkout
         uses: actions/checkout@v6
       - name: Set up toolchain
@@ -162,8 +197,7 @@ jobs:
         with:
           platform: windows
           cache-npm-dependencies: ${{ github.event.inputs.packageManager }}
-      - name: Install npm dependencies
-        run: ${{ github.event.inputs.packageManager }} install
+      - *install-dependencies
       - name: Install Windows test app
         run: |
           npx --package react-native-test-app -- install-windows-test-app --use-nuget
@@ -173,28 +207,43 @@ jobs:
           nuget restore
         working-directory: ${{ github.event.inputs.projectRoot }}/windows
       - name: Build Windows app
+        env:
+          ARCHITECTURE: ${{ inputs.architecture }}
         run: |
-          MSBuild -maxCpuCount -property:Configuration=Debug -property:Platform=${{ github.event.inputs.architecture }} -property:AppxBundlePlatforms=${{ github.event.inputs.architecture }} -property:AppxBundle=Always -property:UapAppxPackageBuildMode=SideloadOnly -property:UseBundle=false -target:Build
+          MSBuild -maxCpuCount -property:Configuration=Debug "-property:Platform=$env:ARCHITECTURE" "-property:AppxBundlePlatforms=$env:ARCHITECTURE" -property:AppxBundle=Always -property:UapAppxPackageBuildMode=SideloadOnly -property:UseBundle=false -target:Build
         working-directory: ${{ github.event.inputs.projectRoot }}/windows
       - name: Prepare build artifact
-        id: prepare-build-artifact
+        env:
+          ARCHITECTURE: ${{ inputs.architecture }}
         run: |
-          appx_manifest=$(find ${{ github.event.inputs.architecture }}/Debug -name AppxManifest.xml -type f | head -1)
-          app_name=$(basename $(dirname ${appx_manifest}))
-          cp ${appx_manifest} AppPackages/${app_name}/*
-          echo "app-name=${app_name}" >> $GITHUB_OUTPUT
+          shopt -s nullglob globstar
+          installers=(AppPackages/*/*/Add-AppDevPackage.ps1)
+          if [[ ${#installers[@]} != 1 ]]; then
+            echo "Expected one Windows app package"
+            exit 1
+          fi
+          package_dir=$(dirname "${installers[0]}")
+          app_name=$(basename "$(dirname "$package_dir")")
+          manifests=("$ARCHITECTURE/Debug"/**/"$app_name"/AppxManifest.xml)
+          if [[ ${#manifests[@]} != 1 ]]; then
+            echo "Expected one manifest for the Windows app package"
+            exit 1
+          fi
+          cp "${manifests[0]}" "$package_dir/"
+          mkdir -p "$RUNNER_TEMP/windows-artifact"
+          mv "$package_dir" "$RUNNER_TEMP/windows-artifact/"
         shell: bash
         working-directory: ${{ github.event.inputs.projectRoot }}/windows
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: windows-artifact
-          path: ${{ github.event.inputs.projectRoot }}/windows/AppPackages/${{ steps.prepare-build-artifact.outputs.app-name }}
+          path: ${{ runner.temp }}/windows-artifact
           if-no-files-found: error
           retention-days: 14
   distribute:
     name: Distribute build
-    needs: [build-android, build-ios]
+    needs: [build-android, build-ios, build-macos, build-windows]
     permissions: {}
     runs-on: ubuntu-24.04
     if: ${{ github.event.inputs.distribution != 'local' && !cancelled() && !failure() }} # `success()` excludes skipped jobs
@@ -209,8 +258,10 @@ jobs:
         if: ${{ startsWith(github.event.inputs.distribution, 'firebase:') }}
         env:
           FIREBASE_APP_ID: ${{ github.event.inputs.distribution }}
+          REF_NAME: ${{ github.ref_name }}
+          CREDENTIALS_BASE64: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_BASE64 }}
           GOOGLE_APPLICATION_CREDENTIALS: credentials.json
         run: |
           artifact=$(find . -maxdepth 1 -type f | head -1)
-          echo -n "${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_BASE64 }}" | base64 --decode > ${GOOGLE_APPLICATION_CREDENTIALS}
-          npx --package firebase-tools@11 firebase appdistribution:distribute "${artifact}" --app ${FIREBASE_APP_ID:9} --release-notes "${{ github.ref_name }}"
+          printf '%s' "$CREDENTIALS_BASE64" | base64 --decode > "$GOOGLE_APPLICATION_CREDENTIALS"
+          npx --package firebase-tools@11 firebase appdistribution:distribute "$artifact" --app="${FIREBASE_APP_ID:9}" --release-notes="$REF_NAME"
