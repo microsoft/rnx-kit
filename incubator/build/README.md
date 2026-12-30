@@ -146,9 +146,11 @@ The first run copies the workflow to `.github/workflows/rnx-build.yml`. To
 update an existing workflow, merge changes from `workflows/github.yml` in
 `@rnx-kit/build` into that file.
 
-Local builds replace the previous download and extracted app in
-`<project-root>/<platform>/rnx-build/latest`. Keep this folder for build
-outputs only.
+Local builds save the download and extracted app directly in
+`<project-root>/<platform>/rnx-build/`. Custom workflows must upload an
+artifact named `<platform>-artifact` (for example, `ios-artifact`).
+If an older build left an output that `rnx-build` doesn't recognize, move it
+aside before rebuilding.
 
 ### Personal Access Token
 

@@ -39,7 +39,7 @@ function checkLink(name: string, target: string): void {
 // Each build produces one APK, tar file, Windows package folder, or Apple app.
 function artifactRoot(names: string[]): string {
   const root = names[0]?.split("/", 1)[0];
-  if (!root) {
+  if (!root || root.startsWith(".")) {
     throw new Error("Missing build artifact");
   }
   for (const name of names) {
@@ -50,6 +50,10 @@ function artifactRoot(names: string[]): string {
   return names[0] === root ? root : `${root}/`;
 }
 
+function outputId(stat: fs.BigIntStats): string {
+  return `rnx-build:${stat.dev}:${stat.ino}:${stat.birthtimeNs}\n`;
+}
+
 async function extractArtifact(
   archive: string,
   root: string,
@@ -58,13 +62,49 @@ async function extractArtifact(
   const parent = path.dirname(archive);
   const name = path.basename(root);
   const destination = path.join(parent, name);
-  if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
-    throw new Error(`Artifact already exists: ${destination}`);
-  }
+  // Keep ownership metadata outside the signed app bundle.
+  const marker = path.join(parent, `.${name}.rnx-build`);
   const staging = fs.mkdtempSync(path.join(parent, ".extract-"));
+  const backup = `${staging}.previous`;
+  const source = path.join(staging, name);
   try {
     await write(staging);
-    fs.renameSync(path.join(staging, name), destination);
+    const previous = fs.lstatSync(destination, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    const metadata = fs.lstatSync(marker, { throwIfNoEntry: false });
+    const id = metadata?.isFile() ? fs.readFileSync(marker, "utf8") : "";
+    if (
+      (metadata && !id.startsWith("rnx-build:")) ||
+      (previous && (previous.isSymbolicLink() || id !== outputId(previous)))
+    ) {
+      throw new Error(`Unexpected build output: ${destination}`);
+    }
+    const nextMarker = path.join(staging, ".marker");
+    fs.writeFileSync(
+      nextMarker,
+      outputId(fs.lstatSync(source, { bigint: true })),
+      { flag: "wx" }
+    );
+    if (previous) {
+      fs.renameSync(destination, backup);
+    }
+    try {
+      fs.renameSync(source, destination);
+      fs.renameSync(nextMarker, marker);
+    } catch (err) {
+      if (!fs.existsSync(source)) {
+        fs.renameSync(destination, source);
+      }
+      if (previous) {
+        fs.renameSync(backup, destination);
+      }
+      throw err;
+    }
+    if (previous) {
+      fs.rmSync(backup, { recursive: true });
+    }
     return path.join(parent, root);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });

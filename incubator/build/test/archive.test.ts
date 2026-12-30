@@ -57,7 +57,14 @@ describe("archive", () => {
   ];
 
   const ZIP_COPY = fixturePath("-artifact.zip");
-  const MACOS_ARTIFACTS = [MACOS_ARTIFACT_APP, MACOS_ARTIFACT_TAR, ZIP_COPY];
+  const MACOS_ARTIFACTS = [
+    MACOS_ARTIFACT_APP,
+    MACOS_ARTIFACT_TAR,
+    ZIP_COPY,
+    fixturePath(".macos-artifact.tar.rnx-build"),
+    fixturePath(".ReactTestApp.app.rnx-build"),
+    fixturePath(".App.rnx-build"),
+  ];
 
   afterEach(() => {
     for (const file of MACOS_ARTIFACTS) {
@@ -73,6 +80,35 @@ describe("archive", () => {
     equal(await extract(MACOS_ARTIFACT_ZIP), MACOS_ARTIFACT_TAR);
     equal(await untar(MACOS_ARTIFACT_TAR), MACOS_ARTIFACT_APP);
     deepEqual(find(MACOS_ARTIFACT_APP).sort(), MACOS_ARTIFACT_APP_LISTING);
+  });
+
+  it("replaces previous outputs beside the archive without merging old files", async () => {
+    await extract(MACOS_ARTIFACT_ZIP);
+    await untar(MACOS_ARTIFACT_TAR);
+    fs.writeFileSync(`${MACOS_ARTIFACT_APP}old`, "previous build");
+    equal(await extract(MACOS_ARTIFACT_ZIP), MACOS_ARTIFACT_TAR);
+    equal(await untar(MACOS_ARTIFACT_TAR), MACOS_ARTIFACT_APP);
+    deepEqual(find(MACOS_ARTIFACT_APP).sort(), MACOS_ARTIFACT_APP_LISTING);
+  });
+
+  it("leaves unrelated files at the output path untouched", async () => {
+    fs.writeFileSync(MACOS_ARTIFACT_TAR, "existing", { flag: "wx" });
+    await rejects(extract(MACOS_ARTIFACT_ZIP), /Unexpected build output/);
+    equal(fs.readFileSync(MACOS_ARTIFACT_TAR, "utf8"), "existing");
+  });
+
+  it("does not follow a replacement directory link", async () => {
+    await extract(MACOS_ARTIFACT_ZIP);
+    await untar(MACOS_ARTIFACT_TAR);
+    fs.rmSync(MACOS_ARTIFACT_APP, { recursive: true });
+    const app = fixturePath("ReactTestApp.app");
+    fs.symlinkSync(fixturePath("npm-project"), app, "junction");
+    try {
+      await rejects(untar(MACOS_ARTIFACT_TAR), /Unexpected build output/);
+      equal(fs.lstatSync(app).isSymbolicLink(), true);
+    } finally {
+      fs.unlinkSync(app);
+    }
   });
 
   it("extracts a ZIP with a leading dash in its filename", async () => {

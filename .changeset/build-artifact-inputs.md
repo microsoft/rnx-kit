@@ -1,7 +1,8 @@
 ---
-"@rnx-kit/build": patch
+"@rnx-kit/build": minor
 ---
 
-Validate build inputs and extract each platform's artifact into a fresh
-`rnx-build/latest` directory. For existing projects, update `.github/workflows/rnx-build.yml`
-from the package's `workflows/github.yml` template.
+Validate build inputs and extract the requested platform's artifact directly
+under `rnx-build/`. Custom workflows should name the artifact `<platform>-artifact`.
+For existing projects, merge changes from the package's `workflows/github.yml`
+into `.github/workflows/rnx-build.yml`.
