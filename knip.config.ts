@@ -207,6 +207,7 @@ export default {
         "packages/third-party-notices",
         "packages/tools-filesystem",
         "packages/tools-packages",
+        "packages/tools-windows",
         "packages/tools-workspaces",
       ].map((key) => [key, { entry: [allTests] }])
     ),
