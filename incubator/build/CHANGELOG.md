@@ -1,5 +1,16 @@
 # @rnx-kit/build
 
+## 0.9.3
+
+### Patch Changes
+
+- 1d84df1: Check Windows package names and application IDs against the MSIX manifest
+  rules before installing or retrying a deployment.
+- Updated dependencies [5e0b388]
+- Updated dependencies [1d84df1]
+  - @rnx-kit/tools-apple@0.2.4
+  - @rnx-kit/tools-windows@0.2.2
+
 ## 0.9.2
 
 ### Patch Changes

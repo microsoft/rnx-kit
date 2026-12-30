@@ -1,5 +1,13 @@
 # Change Log - @rnx-kit/align-deps
 
+## 5.0.2
+
+### Patch Changes
+
+- 5e0b388: Update the `semver` bundled with `align-deps` and the `fast-xml-parser` dependency
+  of the Apple and Windows tools to address denial-of-service vulnerabilities.
+- ed33844: Add profile for 0.89
+
 ## 5.0.1
 
 ### Patch Changes

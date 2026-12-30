@@ -5122,7 +5122,7 @@ __metadata:
     "@rnx-kit/scripts": "workspace:*"
     "@rnx-kit/tsconfig": "workspace:*"
   peerDependencies:
-    "@rnx-kit/build": ">=0.9.2"
+    "@rnx-kit/build": ">=0.9.3"
   languageName: unknown
   linkType: soft
 
