@@ -192,22 +192,27 @@ describe("Windows package identifiers", () => {
 });
 
 describe("install", () => {
-  it("removes an existing package and looks up the family after retry", async (t) => {
-    const calls = mockApp(
-      t,
-      {},
-      { status: 1, stderr: "Install failed" },
-      { status: 0 },
-      { status: 0 },
-      { status: 0, stdout: "Contoso.App-1_family" }
-    );
-    equal(await install("."), "Contoso.App-1_family!App");
-    equal(calls.length, 4);
-    ok(calls[0].includes("-File"));
-    match(calls[1].at(-1) ?? "", /Remove-AppxPackage/);
-    deepEqual(calls[2], calls[0]);
-    match(calls[3].at(-1) ?? "", /PackageFamilyName/);
-  });
+  for (const stream of ["stdout", "stderr"]) {
+    it(`removes the existing package and retries on "Install failed" in ${stream}`, async (t) => {
+      const calls = mockApp(
+        t,
+        {},
+        {
+          status: 13,
+          [stream]: "Install failed. Please contact your software vendor.",
+        },
+        { status: 0 },
+        { status: 0 },
+        { status: 0, stdout: "Contoso.App-1_family" }
+      );
+      equal(await install("."), "Contoso.App-1_family!App");
+      equal(calls.length, 4);
+      ok(calls[0].includes("-File"));
+      match(calls[1].at(-1) ?? "", /Remove-AppxPackage/);
+      deepEqual(calls[2], calls[0]);
+      match(calls[3].at(-1) ?? "", /PackageFamilyName/);
+    });
+  }
 
   it("does not retry when there is no package to remove", async (t) => {
     const calls = mockApp(
@@ -246,10 +251,11 @@ describe("install", () => {
   });
 
   it("preserves installer diagnostics written only to stdout", async (t) => {
-    mockApp(t, {}, { status: 1, stdout: "Missing dependency" });
+    const calls = mockApp(t, {}, { status: 13, stdout: "Missing dependency" });
     const result = await install(".");
     ok(result instanceof Error);
     equal(result.message, "Missing dependency");
+    equal(calls.length, 1);
   });
 
   it("waits for registration without running the installer again", async (t) => {

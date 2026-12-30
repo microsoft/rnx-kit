@@ -145,12 +145,14 @@ export async function install(
     "-SkipLoggingTelemetry"
   );
   if (status !== 0) {
-    if (stdout.includes("Install the signing certificate")) {
+    // Add-AppDevPackage.ps1 writes caught deployment errors to stdout.
+    const output = `${stdout}\n${stderr}`;
+    if (output.includes("Install the signing certificate")) {
       const script = normalizePath(path.join(app, "Add-AppDevPackage.ps1"));
       return new Error(
         `The signing certificate needs to be installed before installing the app. Please run:\n\tpowershell ${script}`
       );
-    } else if (stderr.includes("Install failed") && tryUninstall) {
+    } else if (tryUninstall && output.includes("Install failed")) {
       const { status: uninstallStatus } = await pwsh(
         "-Command",
         `
