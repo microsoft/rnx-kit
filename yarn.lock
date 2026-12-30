@@ -6115,6 +6115,7 @@ __metadata:
   resolution: "@rnx-kit/tools-windows@workspace:packages/tools-windows"
   dependencies:
     "@rnx-kit/scripts": "workspace:*"
+    "@rnx-kit/tools-filesystem": "workspace:*"
     "@rnx-kit/tools-shell": "workspace:^"
     "@rnx-kit/tsconfig": "workspace:*"
     "@types/node": "catalog:"
