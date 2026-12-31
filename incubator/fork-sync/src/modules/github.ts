@@ -5,8 +5,7 @@
  * GitHub operations via the gh CLI.
  *
  * Provides functions for creating and managing pull requests using the GitHub
- * CLI (`gh`). Uses `--body-file` with temp files to handle multiline markdown
- * safely on Windows (cmd.exe cannot handle multiline strings in arguments).
+ * CLI (`gh`). Multiline bodies are sent over stdin using `--body-file -`.
  *
  * This module provides:
  * - **findPR**: Find an existing open PR by head branch name
@@ -28,9 +27,6 @@
  * @module github
  */
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { spawn } from "./proc.ts";
 
 // =============================================================================
@@ -43,55 +39,42 @@ export interface PRInfo {
 }
 
 // =============================================================================
-// Temp File Utilities
-// =============================================================================
-
-/**
- * Run a callback with a temporary file containing the given content.
- * The file is cleaned up after the callback completes (success or failure).
- */
-async function withTempFile<T>(
-  content: string,
-  fn: (filePath: string) => Promise<T>
-): Promise<T> {
-  const tmpFile = path.join(
-    os.tmpdir(),
-    `gh-pr-body-${process.pid}-${Date.now()}.md`
-  );
-  fs.writeFileSync(tmpFile, content, "utf8");
-  try {
-    return await fn(tmpFile);
-  } finally {
-    try {
-      fs.unlinkSync(tmpFile);
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
-}
-
-// =============================================================================
 // PR Operations
 // =============================================================================
 
-function prNumber(number: number): string {
+function validatePRNumber(number: number): void {
   if (!Number.isSafeInteger(number) || number <= 0) {
     throw new Error("PR number must be a positive safe integer");
   }
-  return String(number);
+}
+
+function parsePRUrl(url: unknown): PRInfo {
+  if (typeof url !== "string" || !URL.canParse(url)) {
+    throw new Error("Expected a pull request URL from gh");
+  }
+  const { protocol, pathname } = new URL(url);
+  const match = /^\/[^/]+\/[^/]+\/pull\/([1-9]\d*)\/?$/.exec(pathname);
+  if (!match || (protocol !== "https:" && protocol !== "http:")) {
+    throw new Error("Expected a pull request URL from gh");
+  }
+  const number = Number(match[1]);
+  validatePRNumber(number);
+  return { number, url };
 }
 
 function runPR(
   opts: { cwd: string; repo?: string },
-  args: string[]
+  args: string[],
+  body?: string
 ): Promise<string> {
+  if (body !== undefined) args.push("--body-file", "-");
   if (opts.repo) args.push("--repo", opts.repo);
-  return spawn("gh", ["pr", ...args], { cwd: opts.cwd });
+  return spawn("gh", ["pr", ...args], { cwd: opts.cwd, input: body });
 }
 
 /**
  * Find an existing open PR by head branch name.
- * Returns null if no matching PR exists.
+ * Only a successful, empty lookup means no matching PR exists.
  */
 export async function findPR(opts: {
   head: string;
@@ -107,26 +90,26 @@ export async function findPR(opts: {
     "--limit",
     "1",
   ]);
-  let prs: { number: number; url: string }[];
+  let prs: unknown;
   try {
     prs = JSON.parse(result);
-  } catch {
-    return null;
+  } catch (cause) {
+    throw new Error("Expected JSON from gh pr list", { cause });
   }
 
-  if (!Array.isArray(prs) || prs.length === 0) {
-    return null;
+  if (!Array.isArray(prs) || prs.length > 1) {
+    throw new Error("Expected at most one pull request from gh pr list");
   }
+  if (prs.length === 0) return null;
 
-  return { number: prs[0].number, url: prs[0].url };
+  const pr = parsePRUrl(prs[0]?.url);
+  if (prs[0].number !== pr.number) {
+    throw new Error("PR number does not match the URL from gh pr list");
+  }
+  return pr;
 }
 
-/**
- * Create a new pull request. Returns the PR number and URL.
- *
- * Uses --body-file with a temp file to avoid shell escaping issues
- * with multiline markdown content on Windows cmd.exe.
- */
+/** Create a new pull request. Returns the PR number and URL. */
 export async function createPR(opts: {
   head: string;
   base: string;
@@ -135,34 +118,15 @@ export async function createPR(opts: {
   cwd: string;
   repo?: string;
 }): Promise<PRInfo> {
-  return withTempFile(opts.body, async (bodyFile) => {
-    const result = await runPR(opts, [
-      "create",
-      "--head",
-      opts.head,
-      "--base",
-      opts.base,
-      "--title",
-      opts.title,
-      "--body-file",
-      bodyFile,
-    ]);
-
-    // gh pr create outputs the PR URL on success
-    const url = result.trim();
-    const match = url.match(/\/pull\/(\d+)/);
-    const number = match ? parseInt(match[1], 10) : 0;
-
-    return { number, url };
-  });
+  const result = await runPR(
+    opts,
+    ["create", "--head", opts.head, "--base", opts.base, "--title", opts.title],
+    opts.body
+  );
+  return parsePRUrl(result.trim());
 }
 
-/**
- * Update an existing pull request's title and body.
- *
- * Uses --body-file with a temp file to avoid shell escaping issues
- * with multiline markdown content on Windows cmd.exe.
- */
+/** Update an existing pull request's title and body. */
 export async function updatePR(opts: {
   number: number;
   title: string;
@@ -170,17 +134,12 @@ export async function updatePR(opts: {
   cwd: string;
   repo?: string;
 }): Promise<void> {
-  const number = prNumber(opts.number);
-  await withTempFile(opts.body, async (bodyFile) => {
-    await runPR(opts, [
-      "edit",
-      number,
-      "--title",
-      opts.title,
-      "--body-file",
-      bodyFile,
-    ]);
-  });
+  validatePRNumber(opts.number);
+  await runPR(
+    opts,
+    ["edit", String(opts.number), "--title", opts.title],
+    opts.body
+  );
 }
 
 /**
@@ -189,9 +148,6 @@ export async function updatePR(opts: {
  * If `body` is provided, the PR body is updated first (via `gh pr edit`), then
  * the PR is closed. Useful for posting a final "now up to date" message before
  * closing a stale sync PR.
- *
- * Uses --body-file with a temp file to avoid shell escaping issues with
- * multiline markdown content on Windows cmd.exe.
  */
 export async function closePR(opts: {
   number: number;
@@ -199,12 +155,11 @@ export async function closePR(opts: {
   cwd: string;
   repo?: string;
 }): Promise<void> {
-  const number = prNumber(opts.number);
+  validatePRNumber(opts.number);
+  const number = String(opts.number);
 
   if (opts.body !== undefined) {
-    await withTempFile(opts.body, async (bodyFile) => {
-      await runPR(opts, ["edit", number, "--body-file", bodyFile]);
-    });
+    await runPR(opts, ["edit", number], opts.body);
   }
 
   await runPR(opts, ["close", number]);
