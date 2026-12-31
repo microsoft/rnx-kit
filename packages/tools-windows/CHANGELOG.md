@@ -1,5 +1,14 @@
 # @rnx-kit/tools-windows
 
+## 0.2.2
+
+### Patch Changes
+
+- 5e0b388: Update the `semver` bundled with `align-deps` and the `fast-xml-parser` dependency
+  of the Apple and Windows tools to address denial-of-service vulnerabilities.
+- 1d84df1: Check Windows package names and application IDs against the MSIX manifest
+  rules before installing or retrying a deployment.
+
 ## 0.2.1
 
 ### Patch Changes

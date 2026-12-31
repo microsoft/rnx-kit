@@ -1,5 +1,12 @@
 # @rnx-kit/tools-apple
 
+## 0.2.4
+
+### Patch Changes
+
+- 5e0b388: Update the `semver` bundled with `align-deps` and the `fast-xml-parser` dependency
+  of the Apple and Windows tools to address denial-of-service vulnerabilities.
+
 ## 0.2.3
 
 ### Patch Changes
