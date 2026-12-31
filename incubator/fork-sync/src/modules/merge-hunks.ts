@@ -166,14 +166,9 @@ function isRemoteMarker(line: string): boolean {
   return line.startsWith(">>>>>>>");
 }
 
-/** Check for leftover markers, including fragments of a partially edited hunk. */
+/** Outside a hunk, a bare separator can be a Markdown or RST heading underline. */
 export function isConflictMarker(line: string): boolean {
-  return (
-    isLocalMarker(line) ||
-    isBaseMarker(line) ||
-    isSeparatorMarker(line) ||
-    isRemoteMarker(line)
-  );
+  return /^(?:<{7,}|>{7,})(?: |$)/.test(line) || /^\|{7,} \S/.test(line);
 }
 
 // =============================================================================

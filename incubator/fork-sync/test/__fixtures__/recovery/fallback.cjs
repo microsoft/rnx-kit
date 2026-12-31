@@ -6,7 +6,8 @@ const path = require("node:path");
 const [, , file, mode] = process.argv;
 
 if (mode !== "unchanged") {
-  fs.writeFileSync(file, "resolved\n");
+  const heading = mode === "heading" ? "Project\n=======\n" : "";
+  fs.writeFileSync(file, `${heading}resolved\n`);
   if (mode === "fail" || (mode === "partial" && path.basename(file) === "b")) {
     process.exitCode = 2;
   }

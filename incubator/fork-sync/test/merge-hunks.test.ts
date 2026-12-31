@@ -1576,6 +1576,26 @@ test("integration: full workflow parse → getHunkToMerge → applyResolved", ()
 // getResolved Tests
 // =============================================================================
 
+test("getResolved: distinguish title underlines from remaining conflict boundaries", () => {
+  const result = parseConflictedFile([
+    "Project",
+    "=======",
+    "<<<<<<< LOCAL",
+    "local",
+    "=======",
+    "remote",
+    ">>>>>>> REMOTE",
+  ]);
+  assert.strictEqual(result.success, true);
+  const { info } = result as ParseSuccess;
+  info.hunks[0].resolved = ["resolved"];
+  assert.strictEqual(getResolved(info).hasConflictMarkers, false);
+  for (const marker of ["<<<<<<<", "||||||| BASE", ">>>>>>> REMOTE"]) {
+    info.hunks[0].resolved = [marker];
+    assert.strictEqual(getResolved(info).hasConflictMarkers, true);
+  }
+});
+
 // =============================================================================
 // getResolved Test 1: All hunks resolved
 // =============================================================================

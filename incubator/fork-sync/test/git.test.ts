@@ -406,6 +406,23 @@ describe("GitRepo sparse checkout", () => {
 });
 
 describe("GitRepo merge checks", () => {
+  it("counts the entire fork when the dependency path is the repo root", async () => {
+    repo = await initRepoWithFiles(tempDir, { "tracked.txt": "before" });
+    writeFile(path.join(tempDir, "tracked.txt"), "after");
+    writeFile(path.join(tempDir, "nested/new.txt"), "new");
+
+    assert.deepStrictEqual(await getChangeStats(repo, ""), {
+      modified: 1,
+      added: 1,
+      deleted: 0,
+    });
+    assert.deepStrictEqual(await getChangeStats(repo, "nested"), {
+      modified: 0,
+      added: 1,
+      deleted: 0,
+    });
+  });
+
   it("does not mistake failed status or diff commands for a clean index", async () => {
     repo = await initRepoWithFiles(tempDir, { a: "a" });
     writeFile(path.join(tempDir, ".git", "index"), "invalid");

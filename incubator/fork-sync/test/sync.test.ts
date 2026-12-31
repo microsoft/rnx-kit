@@ -370,7 +370,7 @@ describe("ai-merge", () => {
 
   async function setFallback(
     dir: string,
-    mode: "unchanged" | "fail" | "partial" | "resolve"
+    mode: "unchanged" | "fail" | "partial" | "resolve" | "heading"
   ): Promise<void> {
     await git(
       dir,
@@ -449,11 +449,15 @@ describe("ai-merge", () => {
     assert.match(locked.stdout, /0 resolved \/ 1 total/);
 
     write(dir, { b: original, ".git/index.lock": null });
+    await setFallback(dir, "heading");
     const resolved = run(dir, "--merge-all");
     assert.strictEqual(resolved.status, 0, resolved.stderr);
     assert.match(resolved.stdout, /1 resolved \/ 1 total/);
     assert.doesNotMatch(resolved.stdout, /Unresolved files/);
-    assert.strictEqual(await git(dir, "show", ":b"), "resolved");
+    assert.strictEqual(
+      await git(dir, "show", ":b"),
+      "Project\n=======\nresolved"
+    );
     assert.strictEqual(
       await git(dir, "diff", "--name-only", "--diff-filter=U"),
       ""

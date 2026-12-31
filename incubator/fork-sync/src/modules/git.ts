@@ -992,11 +992,9 @@ export async function getChangeStats(
   pathspec: string
 ): Promise<ChangeStats> {
   // -uall: count every new file, not one line per new directory.
-  const status = await spawn(
-    "git",
-    ["status", "--porcelain", "--untracked-files=all", "--", pathspec],
-    { cwd: repo.dir }
-  );
+  const args = ["status", "--porcelain", "--untracked-files=all"];
+  if (pathspec) args.push("--", pathspec);
+  const status = await spawn("git", args, { cwd: repo.dir });
   if (!status) return { modified: 0, added: 0, deleted: 0 };
 
   let modified = 0;
