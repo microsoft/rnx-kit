@@ -65,7 +65,7 @@
     "@react-native-windows/telemetry/@xmldom/xmldom": "^0.8.13",
     "@rnx-kit/react-native-host": "workspace:*",
     "@yarnpkg/core/tar": "ignore:",
-    "cacache/glob": "^14.0.9",
+    "cacache/glob": "^15.0.0",
     "minimatch@npm:^10.0.3": "^11.0.13",
     "minimatch@npm:^10.1.1": "^11.0.13",
     "minimatch@npm:^10.2.2": "^11.0.13",
