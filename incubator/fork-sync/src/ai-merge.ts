@@ -607,11 +607,8 @@ async function resolveFallbackMergeTool(): Promise<{
 /**
  * Apply merge tool arguments to the command.
  *
- * File paths are passed via environment variables rather than interpolated into
- * the command string. This avoids shell-escaping pitfalls (cmd.exe vs POSIX sh
- * have incompatible quoting rules) and prevents injection via crafted paths.
- * The shell expands the variable references safely because the values never
- * pass through the shell's command parser.
+ * Keep file paths in the environment. A placeholder may already be quoted
+ * in the user's mergetool configuration.
  */
 function applyMergeToolArgs(
   cmd: string,
@@ -628,21 +625,13 @@ function applyMergeToolArgs(
   };
 
   let replaced = false;
-  let result = cmd;
-
-  const tokens: Record<string, string> = {
-    $BASE: "BASE",
-    $LOCAL: "LOCAL",
-    $REMOTE: "REMOTE",
-    $MERGED: "MERGED",
-  };
-
-  for (const [token, varName] of Object.entries(tokens)) {
-    if (result.includes(token)) {
-      result = result.split(token).join(shellVar(varName));
+  let result = cmd.replace(
+    /(["']?)\$(BASE|LOCAL|REMOTE|MERGED)\b\1/g,
+    (_, _quote, name: string) => {
       replaced = true;
+      return shellVar(name);
     }
-  }
+  );
 
   if (!replaced) {
     result = `${result} ${shellVar("BASE")} ${shellVar("LOCAL")} ${shellVar("REMOTE")} -o ${shellVar("MERGED")}`;

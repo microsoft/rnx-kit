@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
-import { exec, ExecError, shellVar } from "./proc.ts";
+import { ExecError, spawn } from "./proc.ts";
 
 export interface CopilotInvokeOptions {
   promptFile: string; // Path to prompt file (CLI will read it)
@@ -13,7 +13,7 @@ export interface CopilotInvokeOptions {
   /** Copilot CLI `--reasoning-effort` (see {@link REASONING_EFFORT_LEVELS}). */
   reasoningEffort?: string;
   /** Tools to allow (default: ['read', 'search']) */
-  allowedTools?: string[];
+  allowedTools?: readonly string[];
 }
 
 /** Values accepted by the Copilot CLI's `--reasoning-effort`. */
@@ -28,7 +28,7 @@ export const REASONING_EFFORT_LEVELS = [
 ];
 
 /** Default read-only tools for AI operations */
-export const DEFAULT_ALLOWED_TOOLS = ["read", "search"];
+export const DEFAULT_ALLOWED_TOOLS = Object.freeze(["read", "search"]);
 
 export interface CopilotInvokeResult {
   success: boolean;
@@ -46,7 +46,7 @@ export const MAX_TIMEOUT = 600000;
 
 export async function isCopilotInstalled(): Promise<boolean> {
   try {
-    await exec("copilot --version");
+    await spawn("copilot", ["--version"]);
     return true;
   } catch {
     return false;
@@ -77,28 +77,36 @@ export async function invokeCopilotReadOnly(
     };
   }
 
-  // Build meta-prompt — passed via env var to avoid shell escaping issues
-  const metaPrompt = `Read and follow the prompt in ${options.promptFile}`;
-  const shellEnv: Record<string, string> = { COPILOT_PROMPT: metaPrompt };
-
-  const allowedTools = options.allowedTools ?? DEFAULT_ALLOWED_TOOLS;
-
-  // Build command string for shell execution
-  const cmdParts = ["copilot", "-p", shellVar("COPILOT_PROMPT")];
-  for (const tool of allowedTools) {
-    cmdParts.push("--allow-tool", tool);
+  const { allowedTools = DEFAULT_ALLOWED_TOOLS } = options;
+  if (
+    !Array.isArray(allowedTools) ||
+    !allowedTools.length ||
+    !Array.from(allowedTools).every(
+      (tool) =>
+        typeof tool === "string" &&
+        DEFAULT_ALLOWED_TOOLS.includes(tool.toLowerCase())
+    )
+  ) {
+    return {
+      success: false,
+      result: "",
+      exitCode: null,
+      signal: null,
+      error: "allowedTools must be a non-empty list of read or search",
+    };
   }
-  cmdParts.push("--silent");
+
+  const args = ["-p", `Read and follow the prompt in ${options.promptFile}`];
+  for (const tool of allowedTools) {
+    args.push("--allow-tool", tool.toLowerCase());
+  }
+  args.push("--silent");
   if (options.cwd) {
-    shellEnv.COPILOT_CWD = options.cwd;
-    cmdParts.push("--add-dir", shellVar("COPILOT_CWD"));
+    args.push("--add-dir", options.cwd);
   }
 
   if (options.model && options.model.trim().length > 0) {
-    // Via env var: the model name comes from config and must not be parsed
-    // by the shell.
-    shellEnv.COPILOT_MODEL = options.model.trim();
-    cmdParts.push("--model", shellVar("COPILOT_MODEL"));
+    args.push("--model", options.model.trim());
   }
 
   if (options.reasoningEffort) {
@@ -111,18 +119,17 @@ export async function invokeCopilotReadOnly(
         error: `Invalid reasoning effort '${options.reasoningEffort}'. Use one of: ${REASONING_EFFORT_LEVELS.join(", ")}`,
       };
     }
-    cmdParts.push("--reasoning-effort", options.reasoningEffort);
+    args.push("--reasoning-effort", options.reasoningEffort);
   }
 
-  cmdParts.push("--no-ask-user"); // Disable the ask_user tool (agent works autonomously without asking questions)
-  cmdParts.push("--no-auto-update"); // Disable downloading CLI update automatically
-  cmdParts.push("--no-color"); // Disable all color output
-  cmdParts.push("--no-custom-instructions"); // Disable loading of custom instructions from AGENTS.md and related files
-
-  const command = cmdParts.join(" ");
+  args.push(
+    "--no-ask-user",
+    "--no-auto-update",
+    "--no-color",
+    "--no-custom-instructions"
+  );
 
   if (options.verbose) {
-    console.error(`[copilot] Command: ${command}`);
     console.error(`[copilot] Working directory: ${options.cwd}`);
     console.error(`[copilot] Prompt file: ${options.promptFile}`);
   }
@@ -130,9 +137,9 @@ export async function invokeCopilotReadOnly(
   let stdout = "";
 
   try {
-    for await (const chunk of exec(command, {
+    for await (const chunk of spawn("copilot", args, {
       cwd: options.cwd,
-      env: { ...options.env, ...shellEnv },
+      env: options.env,
       timeout,
       mode: "lines",
     })) {

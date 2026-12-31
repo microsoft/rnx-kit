@@ -35,7 +35,7 @@
  * @module claude
  */
 
-import { exec, ExecError, shellVar } from "./proc.ts";
+import { ExecError, spawn } from "./proc.ts";
 
 // =============================================================================
 // Types
@@ -64,7 +64,7 @@ export interface ClaudeInvokeOptions {
    * Tools to allow (default: ['Read', 'Grep', 'Glob'])
    * Only these tools will be available to the AI
    */
-  allowedTools?: string[];
+  allowedTools?: readonly string[];
 
   /**
    * Timeout in milliseconds (default: 120000 = 2 minutes)
@@ -133,7 +133,7 @@ export type StreamEventCallback = (
 // =============================================================================
 
 /** Default read-only tools for AI operations */
-export const DEFAULT_ALLOWED_TOOLS = ["Read", "Grep", "Glob"];
+export const DEFAULT_ALLOWED_TOOLS = Object.freeze(["Read", "Grep", "Glob"]);
 
 /** Default timeout: 2 minutes */
 export const DEFAULT_TIMEOUT = 120000;
@@ -270,10 +270,7 @@ function extractResult(events: ClaudeStreamEvent[]): string {
 /**
  * Invoke Claude Code CLI in prompt mode with prompt file.
  *
- * Enforces read-only mode by:
- * - Using --allowedTools to restrict to read-only tools
- * - Using --disallowedTools to block Edit, Write, Bash
- * - Passing prompt file path as CLI argument
+ * Only read-only tools are approved through --allowedTools.
  *
  * @param options - Configuration options
  * @returns Promise resolving to the invocation result
@@ -304,43 +301,35 @@ export async function invokeClaudeReadOnly(
     return errorResult(`Timeout must be between 0 and ${MAX_TIMEOUT}ms`);
   }
 
-  const allowedTools = options.allowedTools ?? DEFAULT_ALLOWED_TOOLS;
+  const { allowedTools = DEFAULT_ALLOWED_TOOLS } = options;
+  if (
+    !Array.isArray(allowedTools) ||
+    !allowedTools.length ||
+    !Array.from(allowedTools).every((tool) =>
+      DEFAULT_ALLOWED_TOOLS.includes(tool)
+    )
+  ) {
+    return errorResult(
+      "allowedTools must be a non-empty list of Read, Grep or Glob"
+    );
+  }
   const cwd = options.cwd ?? process.cwd();
   const verbose = options.verbose ?? false;
 
-  // Build command string for shell execution
-  // Note: -p is required for non-interactive mode, --verbose is required when using --output-format stream-json
-  // IMPORTANT: The prompt MUST come BEFORE --allowedTools because --allowedTools is variadic
-  // and will consume all following arguments as tool names
-  const cmdParts = [
-    "claude",
-    "-p",
-    "--output-format",
-    "stream-json",
-    "--verbose",
-  ];
-
-  // Meta-prompt references the prompt file via env var to avoid shell escaping issues
-  const metaPrompt = `Read and follow the prompt in ${options.promptFile}`;
-  const shellEnv: Record<string, string> = { CLAUDE_PROMPT: metaPrompt };
+  const args = ["-p", "--output-format", "stream-json", "--verbose"];
 
   if (options.model && options.model.trim().length > 0) {
-    // Via env var: the model name comes from config and must not be parsed
-    // by the shell.
-    shellEnv.CLAUDE_MODEL = options.model.trim();
-    cmdParts.push("--model", shellVar("CLAUDE_MODEL"));
+    args.push("--model", options.model.trim());
   }
 
-  // Add meta-prompt BEFORE --allowedTools (variadic option)
-  cmdParts.push(shellVar("CLAUDE_PROMPT"));
-
-  // --allowedTools MUST be last as it consumes all following arguments
-  cmdParts.push("--allowedTools", allowedTools.join(","));
-
-  const command = cmdParts.join(" ");
+  // --allowedTools is variadic, so the prompt must come first.
+  args.push(
+    `Read and follow the prompt in ${options.promptFile}`,
+    "--allowedTools",
+    allowedTools.join(",")
+  );
 
   if (verbose) {
-    console.error(`[claude] Command: ${command}`);
     console.error(`[claude] Working directory: ${cwd}`);
     console.error(`[claude] Prompt file: ${options.promptFile}`);
   }
@@ -349,9 +338,9 @@ export async function invokeClaudeReadOnly(
   let stderrBuffer = "";
 
   try {
-    for await (const chunk of exec(command, {
+    for await (const chunk of spawn("claude", args, {
       cwd,
-      env: { ...options.env, ...shellEnv },
+      env: options.env,
       timeout,
       mode: "lines",
     })) {

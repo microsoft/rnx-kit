@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import {
   exec,
   ExecError,
+  shellVar,
   spawn,
   type OutputChunk,
 } from "../src/modules/proc.ts";
@@ -162,8 +163,22 @@ describe("proc", () => {
 
     it("should handle arguments with special characters", async () => {
       const result = await spawn("node", ["-e", 'console.log("$VAR %PATH%")']);
-      // The actual output depends on shell, but it should not crash
-      assert(typeof result === "string");
+      assert.strictEqual(result, "$VAR %PATH%");
+    });
+
+    it("keeps a configured merge path together as one argument", async () => {
+      const file = "folder with spaces/notes & %PATH% !name! (1).txt";
+      const result = await exec(
+        `node -e "console.log(JSON.stringify(process.argv.slice(1)))" ${shellVar("MERGED")}`,
+        { env: { MERGED: file } }
+      );
+      assert.deepStrictEqual(JSON.parse(result), [file]);
+    });
+
+    it("requires a variable identifier", () => {
+      for (const name of ["", "1NAME", "TWO WORDS", "BASE-NAME"]) {
+        assert.throws(() => shellVar(name), /variable name/);
+      }
     });
   });
 

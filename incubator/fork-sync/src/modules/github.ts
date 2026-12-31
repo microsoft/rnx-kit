@@ -14,9 +14,6 @@
  * - **updatePR**: Update an existing pull request's title and body
  * - **closePR**: Close an existing pull request (optionally updating its body first)
  *
- * All functions use `exec()` from proc.ts (shell mode) because `gh` is
- * installed as a .cmd file on Windows and requires shell execution.
- *
  * @example
  * ```typescript
  * const existing = await findPR({ head: "fork-sync/nodejs", cwd: "/repo" });
@@ -34,7 +31,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { exec, shellVar } from "./proc.ts";
+import { spawn } from "./proc.ts";
 
 // =============================================================================
 // Types
@@ -77,6 +74,21 @@ async function withTempFile<T>(
 // PR Operations
 // =============================================================================
 
+function prNumber(number: number): string {
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    throw new Error("PR number must be a positive safe integer");
+  }
+  return String(number);
+}
+
+function runPR(
+  opts: { cwd: string; repo?: string },
+  args: string[]
+): Promise<string> {
+  if (opts.repo) args.push("--repo", opts.repo);
+  return spawn("gh", ["pr", ...args], { cwd: opts.cwd });
+}
+
 /**
  * Find an existing open PR by head branch name.
  * Returns null if no matching PR exists.
@@ -86,16 +98,15 @@ export async function findPR(opts: {
   cwd: string;
   repo?: string;
 }): Promise<PRInfo | null> {
-  const repoFlag = opts.repo ? ` --repo ${shellVar("REPO")}` : "";
-  const env: Record<string, string> = {
-    PR_HEAD: opts.head,
-    ...(opts.repo ? { REPO: opts.repo } : {}),
-  };
-  const result = await exec(
-    `gh pr list --head ${shellVar("PR_HEAD")} --json number,url --limit 1${repoFlag}`,
-    { cwd: opts.cwd, fallback: "[]", env }
-  );
-
+  const result = await runPR(opts, [
+    "list",
+    "--head",
+    opts.head,
+    "--json",
+    "number,url",
+    "--limit",
+    "1",
+  ]);
   let prs: { number: number; url: string }[];
   try {
     prs = JSON.parse(result);
@@ -125,20 +136,17 @@ export async function createPR(opts: {
   repo?: string;
 }): Promise<PRInfo> {
   return withTempFile(opts.body, async (bodyFile) => {
-    const repoFlag = opts.repo ? ` --repo ${shellVar("REPO")}` : "";
-    const env: Record<string, string> = {
-      PR_HEAD: opts.head,
-      PR_BASE: opts.base,
-      PR_TITLE: opts.title,
-      BODY_FILE: bodyFile,
-      ...(opts.repo ? { REPO: opts.repo } : {}),
-    };
-    const result = await exec(
-      `gh pr create --head ${shellVar("PR_HEAD")} --base ${shellVar("PR_BASE")}` +
-        ` --title ${shellVar("PR_TITLE")}` +
-        ` --body-file ${shellVar("BODY_FILE")}${repoFlag}`,
-      { cwd: opts.cwd, env }
-    );
+    const result = await runPR(opts, [
+      "create",
+      "--head",
+      opts.head,
+      "--base",
+      opts.base,
+      "--title",
+      opts.title,
+      "--body-file",
+      bodyFile,
+    ]);
 
     // gh pr create outputs the PR URL on success
     const url = result.trim();
@@ -162,18 +170,16 @@ export async function updatePR(opts: {
   cwd: string;
   repo?: string;
 }): Promise<void> {
+  const number = prNumber(opts.number);
   await withTempFile(opts.body, async (bodyFile) => {
-    const repoFlag = opts.repo ? ` --repo ${shellVar("REPO")}` : "";
-    const env: Record<string, string> = {
-      PR_TITLE: opts.title,
-      BODY_FILE: bodyFile,
-      ...(opts.repo ? { REPO: opts.repo } : {}),
-    };
-    await exec(
-      `gh pr edit ${opts.number} --title ${shellVar("PR_TITLE")}` +
-        ` --body-file ${shellVar("BODY_FILE")}${repoFlag}`,
-      { cwd: opts.cwd, env }
-    );
+    await runPR(opts, [
+      "edit",
+      number,
+      "--title",
+      opts.title,
+      "--body-file",
+      bodyFile,
+    ]);
   });
 }
 
@@ -193,21 +199,13 @@ export async function closePR(opts: {
   cwd: string;
   repo?: string;
 }): Promise<void> {
-  const repoFlag = opts.repo ? ` --repo ${shellVar("REPO")}` : "";
+  const number = prNumber(opts.number);
 
   if (opts.body !== undefined) {
     await withTempFile(opts.body, async (bodyFile) => {
-      const env: Record<string, string> = {
-        BODY_FILE: bodyFile,
-        ...(opts.repo ? { REPO: opts.repo } : {}),
-      };
-      await exec(
-        `gh pr edit ${opts.number} --body-file ${shellVar("BODY_FILE")}${repoFlag}`,
-        { cwd: opts.cwd, env }
-      );
+      await runPR(opts, ["edit", number, "--body-file", bodyFile]);
     });
   }
 
-  const env: Record<string, string> = opts.repo ? { REPO: opts.repo } : {};
-  await exec(`gh pr close ${opts.number}${repoFlag}`, { cwd: opts.cwd, env });
+  await runPR(opts, ["close", number]);
 }

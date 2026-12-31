@@ -21,7 +21,7 @@ import {
   parseStreamEvent,
 } from "../src/modules/claude.ts";
 import type { ClaudeStreamEvent } from "../src/modules/claude.ts";
-import { exec } from "../src/modules/proc.ts";
+import { spawn } from "../src/modules/proc.ts";
 
 // =============================================================================
 // Helper: Check if Claude is installed
@@ -29,7 +29,7 @@ import { exec } from "../src/modules/proc.ts";
 
 async function isClaudeInstalled(): Promise<boolean> {
   try {
-    await exec("claude --version");
+    await spawn("claude", ["--version"]);
     return true;
   } catch {
     return false;

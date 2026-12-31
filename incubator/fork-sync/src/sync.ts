@@ -100,7 +100,7 @@ import {
   type SnapshotResult,
   type SubmoduleSpec,
 } from "./modules/snapshot.ts";
-const { spawn, exec } = proc;
+const { spawn } = proc;
 
 import type { Job } from "./modules/job-ui.ts";
 import * as jobs from "./modules/job-ui.ts";
@@ -841,7 +841,7 @@ ${style.line()}
     // Check gh is available
     job.step("Checking gh CLI...");
     try {
-      await exec("gh --version");
+      await spawn("gh", ["--version"]);
     } catch {
       return fatal(
         `GitHub CLI (gh) is required for --create-pr.\n` +
@@ -2273,7 +2273,7 @@ ${style.line()}
       const aiArgs = this.getAiMergeArgs();
 
       await spawn(
-        "node",
+        process.execPath,
         [toolPath, "--merge-all", "-C", this.syncPath, ...aiArgs],
         {
           mode: "passthrough",
@@ -2299,10 +2299,16 @@ ${style.line()}
     // Convert to forward slashes for Git on Windows compatibility
     const toolPath = normalizePath(path.resolve(SCRIPT_DIR, AI_MERGE_SCRIPT));
     await this.syncRepo.configSet("merge.tool", "ai_merge");
-    // Git will substitute $BASE, $LOCAL, $REMOTE, $MERGED with actual paths
-    const aiArgs = this.getAiMergeArgs();
-    const aiArgsStr = aiArgs.length > 0 ? ` ${aiArgs.join(" ")}` : "";
-    const mergetoolCmd = `node "${toolPath}" --base "$BASE" --local "$LOCAL" --remote "$REMOTE" --merged "$MERGED"${aiArgsStr}`;
+    // Git evaluates this command with sh, including on Windows. Only Git's
+    // four path variables should expand.
+    const quote = (word: string): string =>
+      `'${word.replaceAll("'", "'\\''")}'`;
+    const mergetoolCmd = [
+      quote(normalizePath(process.execPath)),
+      quote(toolPath),
+      '--base "$BASE" --local "$LOCAL" --remote "$REMOTE" --merged "$MERGED"',
+      ...this.getAiMergeArgs().map(quote),
+    ].join(" ");
     await this.syncRepo.configSet("mergetool.ai_merge.cmd", mergetoolCmd);
 
     // Trust exit code (0 = success, non-zero = failure)

@@ -46,7 +46,9 @@
  * @module proc
  */
 
-import { spawn as nodeSpawn } from "node:child_process";
+import childProcess from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { LoggerCallback } from "./common.ts";
 import { Queue } from "./queue.ts";
@@ -402,15 +404,14 @@ export function exec(
 /**
  * Return a double-quoted shell variable reference for the current platform.
  *
- * Values are passed via environment variables rather than interpolated into
- * the command string. This avoids shell-escaping pitfalls (cmd.exe vs POSIX sh
- * have incompatible quoting rules) and prevents injection via crafted values.
- *
- * - Windows (cmd.exe): `"%NAME%"`
- * - POSIX (sh): `"$NAME"`
+ * On Windows, exec enables delayed expansion so cmd substitutes the value
+ * after parsing the command. Use spawn instead for ordinary executables.
  */
 export function shellVar(name: string): string {
-  return process.platform === "win32" ? `"%${name}%"` : `"$${name}"`;
+  if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+    throw new Error("Invalid shell variable name");
+  }
+  return process.platform === "win32" ? `"!${name}!"` : `"$${name}"`;
 }
 
 // =============================================================================
@@ -592,6 +593,42 @@ function spawnAsyncIterator(
   };
 }
 
+// npm installs .cmd launchers on Windows. Run the corresponding package bin
+// directly rather than sending arguments through the batch file.
+function windowsProvider(
+  command: "copilot" | "claude",
+  args: string[],
+  searchPath: string,
+  cwd: string
+): [string, string[]] {
+  const pkg =
+    command === "copilot" ? "@github/copilot" : "@anthropic-ai/claude-code";
+  for (const entry of searchPath.split(path.delimiter)) {
+    if (!entry) continue;
+    const dir = path.resolve(cwd, entry.replace(/^"|"$/g, ""));
+    const exe = path.join(dir, `${command}.exe`);
+    if (fs.existsSync(exe)) return [exe, args];
+    if (!fs.existsSync(path.join(dir, `${command}.cmd`))) continue;
+
+    const root =
+      path.basename(dir) === ".bin"
+        ? path.resolve(dir, "..", pkg)
+        : path.join(dir, "node_modules", pkg);
+    const { bin } = JSON.parse(
+      fs.readFileSync(path.join(root, "package.json"), "utf-8")
+    );
+    const file = typeof bin === "string" ? bin : bin?.[command];
+    if (typeof file === "string") {
+      const target = path.resolve(root, file);
+      if (/\.exe$/i.test(target)) return [target, args];
+      if (/\.[cm]?js$/i.test(target))
+        return [process.execPath, [target, ...args]];
+    }
+    throw new Error(`Cannot resolve the ${command} executable in ${root}`);
+  }
+  return [command, args];
+}
+
 /**
  * Core spawn implementation that spawns the process and handles I/O.
  * Returns a call ID for logging correlation and a promise that resolves when the process completes.
@@ -626,7 +663,22 @@ function spawnCore(
   }
 
   const promise = new Promise<void>((resolve, reject) => {
-    const child = nodeSpawn(command, args, {
+    let file = command;
+    let argv = args;
+    const cmd = shell && process.platform === "win32";
+    if (cmd) {
+      file = process.env.ComSpec ?? "cmd.exe";
+      argv = ["/d", "/v:on", "/s", "/c", `"${command}"`];
+    } else if (
+      process.platform === "win32" &&
+      !shell &&
+      (command === "copilot" || command === "claude")
+    ) {
+      const searchPath =
+        options.env?.PATH ?? options.env?.Path ?? process.env.PATH ?? "";
+      [file, argv] = windowsProvider(command, args, searchPath, cwd);
+    }
+    const child = childProcess.spawn(file, argv, {
       cwd,
       windowsHide: true,
       stdio: isPassthrough
@@ -638,7 +690,8 @@ function spawnCore(
           ],
       env: options.env ? { ...process.env, ...options.env } : process.env,
       timeout,
-      shell,
+      shell: shell && !cmd,
+      windowsVerbatimArguments: cmd,
     });
 
     const stderr: string[] = [];
