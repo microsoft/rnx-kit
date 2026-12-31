@@ -404,14 +404,14 @@ export function exec(
 /**
  * Return a double-quoted shell variable reference for the current platform.
  *
- * On Windows, exec enables delayed expansion so cmd substitutes the value
- * after parsing the command. Use spawn instead for ordinary executables.
+ * On Windows, use a quoted path with delayed expansion off: batch tools
+ * would otherwise expand exclamation marks again when forwarding %*.
  */
 export function shellVar(name: string): string {
   if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
     throw new Error("Invalid shell variable name");
   }
-  return process.platform === "win32" ? `"!${name}!"` : `"$${name}"`;
+  return process.platform === "win32" ? `"%${name}%"` : `"$${name}"`;
 }
 
 // =============================================================================
@@ -593,38 +593,93 @@ function spawnAsyncIterator(
   };
 }
 
-// npm installs .cmd launchers on Windows. Run the corresponding package bin
-// directly rather than sending arguments through the batch file.
+// Read only literal, launcher-relative targets. Never run the batch file or
+// interpret its commands: provider arguments go directly to Node or the executable.
+function windowsShimTarget(
+  launcher: string,
+  command: "copilot" | "claude"
+): string | undefined {
+  const pkg =
+    command === "copilot" ? "@github/copilot" : "@anthropic-ai/claude-code";
+  const dir = path.dirname(launcher);
+  const shim = fs.readFileSync(launcher, "utf8").trim();
+  const relative = /"(?:%~dp0|%dp0%)[\\/]?([^"%\r\n]+)"[ \t]+%\*[ \t]*$/im.exec(
+    shim
+  )?.[1];
+  if (relative && path.isAbsolute(relative)) return;
+  const target = relative && path.resolve(dir, relative);
+  let root =
+    path.basename(dir).toLowerCase() === ".bin"
+      ? path.resolve(dir, "..", pkg)
+      : path.join(dir, "node_modules", pkg);
+
+  if (target) {
+    const lower = target.toLowerCase();
+    const marker = `\\node_modules\\${path.normalize(pkg)}\\`;
+    const index = lower.lastIndexOf(marker);
+    if (index !== -1) {
+      // pnpm global shims point into a versioned, sometimes hashed store.
+      root = target.slice(0, index + marker.length - 1);
+    } else if (lower.endsWith(`\\node_modules\\.bin\\${command}.cmd`)) {
+      // Yarn Classic's global bin redirects to a local .bin in another tree.
+      if (!fs.existsSync(target)) return;
+      root = path.resolve(path.dirname(target), "..", pkg);
+    } else if (
+      path.basename(lower) === `${command}.exe` &&
+      /^@?"%~dp0[^"%\r\n]+"[ \t]+%\*$/i.test(shim)
+    ) {
+      return target;
+    } else {
+      return;
+    }
+  }
+
+  const { name, bin } = JSON.parse(
+    fs.readFileSync(path.join(root, "package.json"), "utf8")
+  );
+  if (name !== pkg) return;
+  const file = typeof bin === "string" ? bin : bin?.[command];
+  if (typeof file === "string") {
+    const entry = path.resolve(root, file);
+    if (entry.toLowerCase().startsWith(root.toLowerCase() + path.sep)) {
+      return entry;
+    }
+  }
+  // A generated shim may still point to a working entry without a bin field.
+  return bin === undefined ? target : undefined;
+}
+
 function windowsProvider(
   command: "copilot" | "claude",
   args: string[],
   searchPath: string,
   cwd: string
 ): [string, string[]] {
-  const pkg =
-    command === "copilot" ? "@github/copilot" : "@anthropic-ai/claude-code";
-  for (const entry of searchPath.split(path.delimiter)) {
-    if (!entry) continue;
+  for (const entry of searchPath.match(/"[^"]+"|[^;]+/g) ?? []) {
     const dir = path.resolve(cwd, entry.replace(/^"|"$/g, ""));
     const exe = path.join(dir, `${command}.exe`);
     if (fs.existsSync(exe)) return [exe, args];
-    if (!fs.existsSync(path.join(dir, `${command}.cmd`))) continue;
+    const launcher = [".bat", ".cmd"]
+      .map((ext) => path.join(dir, command + ext))
+      .find((file) => fs.existsSync(file));
+    if (!launcher) continue;
 
-    const root =
-      path.basename(dir) === ".bin"
-        ? path.resolve(dir, "..", pkg)
-        : path.join(dir, "node_modules", pkg);
-    const { bin } = JSON.parse(
-      fs.readFileSync(path.join(root, "package.json"), "utf-8")
-    );
-    const file = typeof bin === "string" ? bin : bin?.[command];
-    if (typeof file === "string") {
-      const target = path.resolve(root, file);
-      if (/\.exe$/i.test(target)) return [target, args];
-      if (/\.[cm]?js$/i.test(target))
-        return [process.execPath, [target, ...args]];
+    try {
+      const target = windowsShimTarget(launcher, command);
+      if (target && fs.statSync(target, { throwIfNoEntry: false })?.isFile()) {
+        if (/\.exe$/i.test(target)) return [target, args];
+        if (/\.[cm]?js$/i.test(target))
+          return [process.execPath, [target, ...args]];
+      }
+    } catch {
+      // Report a missing or malformed manifest against the selected launcher.
     }
-    throw new Error(`Cannot resolve the ${command} executable in ${root}`);
+    throw new ExecError({
+      command,
+      args,
+      cwd,
+      message: `Cannot resolve ${command} from ${launcher}. Reinstall ${command} or put its native executable first on PATH.`,
+    });
   }
   return [command, args];
 }
@@ -668,7 +723,7 @@ function spawnCore(
     const cmd = shell && process.platform === "win32";
     if (cmd) {
       file = process.env.ComSpec ?? "cmd.exe";
-      argv = ["/d", "/v:on", "/s", "/c", `"${command}"`];
+      argv = ["/d", "/v:off", "/s", "/c", `"${command}"`];
     } else if (
       process.platform === "win32" &&
       !shell &&
@@ -742,6 +797,14 @@ function spawnCore(
       spawnErrorMessage = spawned
         ? `Process error: ${err.message}`
         : `Failed to spawn process: ${err.message}`;
+      if (
+        !spawned &&
+        process.platform === "win32" &&
+        (command === "copilot" || command === "claude") &&
+        (err as NodeJS.ErrnoException).code === "ENOENT"
+      ) {
+        spawnErrorMessage += `. Check that ${command} is installed and on PATH.`;
+      }
     });
 
     child.on("close", (exitCode, signal) => {

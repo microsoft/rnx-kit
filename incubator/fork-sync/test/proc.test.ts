@@ -175,6 +175,30 @@ describe("proc", () => {
       assert.deepStrictEqual(JSON.parse(result), [file]);
     });
 
+    it(
+      "keeps paths literal through a forwarding batch merge tool",
+      {
+        skip: process.platform !== "win32",
+      },
+      async () => {
+        const env = {
+          BASE: "a!b!c\\x!y!z.txt",
+          LOCAL: "one! local.txt",
+          REMOTE: "two! remote.txt",
+          MERGED: "notes & (1) ^ü %PATH% !BASE!.txt",
+        };
+        const paths = Object.keys(env).map(shellVar).join(" ");
+        const result = await exec(
+          `test\\__fixtures__\\merge.cmd "^<<<" ${paths}`,
+          { env }
+        );
+        assert.deepStrictEqual(JSON.parse(result), [
+          "^<<<",
+          ...Object.values(env),
+        ]);
+      }
+    );
+
     it("requires a variable identifier", () => {
       for (const name of ["", "1NAME", "TWO WORDS", "BASE-NAME"]) {
         assert.throws(() => shellVar(name), /variable name/);

@@ -624,6 +624,14 @@ function applyMergeToolArgs(
     MERGED: merged,
   };
 
+  // cmd expands %NAME% before parsing. Never let a value break its quotes.
+  if (
+    process.platform === "win32" &&
+    Object.values(env).some((file) => /["\r\n]/.test(file))
+  ) {
+    throw new Error("Invalid Windows merge tool path");
+  }
+
   let replaced = false;
   let result = cmd.replace(
     /(["']?)\$(BASE|LOCAL|REMOTE|MERGED)\b\1/g,

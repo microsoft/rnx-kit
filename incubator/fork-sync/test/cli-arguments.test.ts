@@ -10,6 +10,7 @@ import type { TestContext } from "node:test";
 import { invokeClaudeReadOnly } from "../src/modules/claude.ts";
 import { invokeCopilotReadOnly } from "../src/modules/copilot.ts";
 import { closePR, createPR, findPR, updatePR } from "../src/modules/github.ts";
+import { ExecError, spawn } from "../src/modules/proc.ts";
 
 // Exercise the real process wrapper, but never require an installed or
 // authenticated CLI. Pass the response as data, not as part of the script.
@@ -36,19 +37,34 @@ const promptFile = "my project/notes & review (1) %PATH%.md";
 const prompt = `Read and follow the prompt in ${promptFile}`;
 const cwd = process.cwd();
 
+const providers = path.resolve("test/__fixtures__/providers");
+for (const layout of ["node_modules/.bin", "pnpm", "yarn"]) {
+  test(
+    `Windows runs the ${layout} provider entry point with literal arguments`,
+    { skip: process.platform !== "win32" },
+    async () => {
+      const result = await invokeCopilotReadOnly({
+        promptFile,
+        env: { PATH: path.join(providers, layout) },
+      });
+      assert.equal(result.success, true, result.error);
+      assert.deepEqual(JSON.parse(result.result).slice(0, 2), ["-p", prompt]);
+    }
+  );
+}
+
 test(
-  "Windows runs the npm provider entry point with literal arguments",
-  {
-    skip: process.platform !== "win32",
-  },
+  "Windows reports a broken first launcher rather than switching providers",
+  { skip: process.platform !== "win32" },
   async () => {
-    const bin = path.resolve("test/__fixtures__/providers/node_modules/.bin");
-    const result = await invokeCopilotReadOnly({
-      promptFile,
-      env: { PATH: bin },
+    const env = {
+      Path: `${path.join(providers, "broken")};${path.join(providers, "pnpm")}`,
+    };
+    await assert.rejects(spawn("copilot", ["--version"], { env }), {
+      name: ExecError.name,
+      command: "copilot",
+      message: /broken\\copilot\.cmd.*PATH/,
     });
-    assert.equal(result.success, true, result.error);
-    assert.deepEqual(JSON.parse(result.result).slice(0, 2), ["-p", prompt]);
   }
 );
 
