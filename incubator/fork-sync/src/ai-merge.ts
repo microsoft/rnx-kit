@@ -70,13 +70,10 @@ import {
 import * as JobProgress from "./modules/job-ui.ts";
 import {
   debug,
-  error,
-  info,
   initLogger,
   logMessage,
   VALID_LOG_LEVELS,
   validateLogLevel,
-  warn,
   type LogLevel,
 } from "./modules/log.ts";
 // Import merge-hunks module
@@ -85,12 +82,13 @@ import {
   coalesceHunks,
   getHunkToMerge,
   getResolved,
+  isConflictMarker,
   parseConflictedFile,
   type MergeInfo,
 } from "./modules/merge-hunks.ts";
 import * as parallel from "./modules/parallel.ts";
 import * as ui from "./modules/tty-ui.ts";
-const { print, style, colors } = ui;
+const { print, style, colors, fatal, info, warn } = ui;
 
 // Import prompt-template module
 import {
@@ -244,7 +242,7 @@ async function parseCliArgs(): Promise<ParsedArgs> {
       (key) => !values[key as keyof typeof values]
     );
     if (missingArgs.length > 0) {
-      error(
+      fatal(
         `Missing required arguments: ${missingArgs.join(", ")}. Use --help for usage.`
       );
     }
@@ -254,7 +252,7 @@ async function parseCliArgs(): Promise<ParsedArgs> {
       (key) => values[key as keyof typeof values]
     );
     if (providedArgs.length > 0) {
-      error(
+      fatal(
         `--merge-all is mutually exclusive with --base/--local/--remote/--merged. ` +
           `Found: ${providedArgs.join(", ")}`
       );
@@ -263,12 +261,12 @@ async function parseCliArgs(): Promise<ParsedArgs> {
 
   const workingDirectory = path.resolve(values.directory ?? process.cwd());
   if (!(await exists(workingDirectory))) {
-    error(`Working directory not found: ${workingDirectory}`);
+    fatal(`Working directory not found: ${workingDirectory}`);
   }
 
   const aiProvider = (values["ai-provider"] ?? "copilot") as AiProvider;
   if (aiProvider !== "claude" && aiProvider !== "copilot") {
-    error(`Provider '${aiProvider}' is not supported. Use claude or copilot.`);
+    fatal(`Provider '${aiProvider}' is not supported. Use claude or copilot.`);
   }
 
   // Models: an ordered preference list. Copilot defaults to its router.
@@ -287,7 +285,7 @@ async function parseCliArgs(): Promise<ParsedArgs> {
     effortArg !== "default" &&
     !REASONING_EFFORT_LEVELS.includes(effortArg)
   ) {
-    error(
+    fatal(
       `Invalid --ai-reasoning-effort value: ${effortArg}. Use default or one of: ${REASONING_EFFORT_LEVELS.join(", ")}.`
     );
   }
@@ -300,7 +298,7 @@ async function parseCliArgs(): Promise<ParsedArgs> {
   const minConfidenceRaw = (values["min-confidence"]?.toUpperCase() ??
     "MEDIUM") as string;
   if (!validConfidenceLevels.includes(minConfidenceRaw as ConfidenceLevel)) {
-    error(
+    fatal(
       `Invalid --min-confidence value: ${values["min-confidence"]}. Use HIGH, MEDIUM, or LOW.`
     );
   }
@@ -309,7 +307,7 @@ async function parseCliArgs(): Promise<ParsedArgs> {
   const retryLimitArg = values["retry-limit"] ?? String(RETRY_LIMIT_DEFAULT);
   const retryLimit = parseInt(retryLimitArg, 10);
   if (isNaN(retryLimit) || retryLimit < 0) {
-    error(
+    fatal(
       `Invalid --retry-limit value: ${retryLimitArg}. Must be a non-negative integer.`
     );
   }
@@ -317,7 +315,7 @@ async function parseCliArgs(): Promise<ParsedArgs> {
   const concurrencyArg = values.concurrency ?? "4";
   const concurrency = parseInt(concurrencyArg, 10);
   if (isNaN(concurrency) || concurrency <= 0) {
-    error(
+    fatal(
       `Invalid --concurrency value: ${concurrencyArg}. Must be a positive integer.`
     );
   }
@@ -341,7 +339,7 @@ async function parseCliArgs(): Promise<ParsedArgs> {
       }
     }
     if (missingFiles.length > 0) {
-      error(missingFiles.join("\n"));
+      fatal(missingFiles.join("\n"));
     }
   }
 
@@ -454,18 +452,6 @@ interface FileContext {
   fileTypeInfo: FileTypeInfoFromModule;
   /** Sync instructions collected from hierarchy */
   syncInstructions: string;
-}
-
-/** Result of processing a single file in batch mode */
-interface FileResult {
-  filePath: string;
-  relativePath: string;
-  appliedCount: number;
-  skippedCount: number;
-  failedCount: number;
-  totalHunks: number;
-  allResolved: boolean;
-  content: string;
 }
 
 /** Work item for the flat parallel pool in batch mode */
@@ -652,32 +638,49 @@ function applyMergeToolArgs(
 }
 
 /**
- * Launch fallback merge tool for manual resolution.
- * Returns true if successful, false if no fallback tool configured or launch failed.
+ * Git trusts our exit status. A tool exiting successfully is necessary but
+ * not sufficient: it may have been closed without resolving the conflict.
  */
 async function launchFallbackMergeTool(
+  cmd: string,
   base: string,
   local: string,
   remote: string,
   merged: string
 ): Promise<boolean> {
-  const { name, cmd } = await resolveFallbackMergeTool();
-
-  if (!cmd) {
-    warn(
-      "No fallback merge tool configured. Exiting with unresolved conflicts."
-    );
-    return false;
-  }
-
-  info(`Launching fallback merge tool: ${name}...`);
   const { command, env } = applyMergeToolArgs(cmd, base, local, remote, merged);
 
-  // The command is a shell command string, so we use exec (which runs through shell).
-  // Using passthrough so child processes inherit TTY status for progress UI.
-  // Using ignoreExitCode since merge tools may exit non-zero for various reasons.
-  await exec(command, { mode: "passthrough", ignoreExitCode: true, env });
-  return true;
+  try {
+    await exec(command, { mode: "passthrough", env });
+    const content = await fs.readFile(merged, "utf-8");
+    if (
+      isBinaryContent(content) ||
+      !splitLines(content).some(isConflictMarker)
+    ) {
+      return true;
+    }
+    warn(`${merged}: conflict markers remain after fallback.`);
+  } catch (err) {
+    warn(`${merged}: fallback failed: ${err}`);
+  }
+  return false;
+}
+
+async function resolveSingleWithFallback(): Promise<boolean> {
+  if (!args.fallback) return false;
+  const { name, cmd } = await resolveFallbackMergeTool();
+  if (!cmd) {
+    warn("No fallback merge tool configured.");
+    return false;
+  }
+  info(`Launching fallback merge tool: ${name}...`);
+  return launchFallbackMergeTool(
+    cmd,
+    args.base,
+    args.local,
+    args.remote,
+    args.merged
+  );
 }
 
 // =============================================================================
@@ -1262,7 +1265,7 @@ async function extractStagesForFallback(
  * Batch mode: discover all conflicted files, process all hunks across all files
  * in a single flat parallel pool, write results, and stage resolved files.
  */
-async function mainBatch(): Promise<void> {
+async function mainBatch(): Promise<boolean> {
   const cwd = args.workingDirectory;
 
   // Step 1: Discover conflicted files
@@ -1304,7 +1307,7 @@ ${style.label("Fallback:")}    ${args.fallback ? "enabled" : "disabled"}
 
   if (fileContexts.length === 0) {
     warn("No parseable conflicted files found.");
-    process.exit(1);
+    return false;
   }
 
   // Step 3: Create processors and collect work items (flat pool across all files)
@@ -1376,8 +1379,21 @@ ${style.label("Fallback:")}    ${args.fallback ? "enabled" : "disabled"}
   }
 
   // Step 6: Write results and stage resolved files
-  const fileResults: FileResult[] = [];
-  const unresolvedFiles: FileContext[] = [];
+  const repo = new GitRepo(cwd);
+  const needsFallback: FileContext[] = [];
+  const staged = new Set<FileContext>();
+  async function stage(ctx: FileContext): Promise<void> {
+    try {
+      await repo.stage(ctx.relativePath);
+      staged.add(ctx);
+    } catch (err) {
+      warn(`${ctx.relativePath}: git add failed: ${err}`);
+    }
+  }
+
+  let totalApplied = 0;
+  let totalSkipped = 0;
+  let totalFailed = 0;
 
   for (let fi = 0; fi < fileContexts.length; fi++) {
     const ctx = fileContexts[fi];
@@ -1385,17 +1401,16 @@ ${style.label("Fallback:")}    ${args.fallback ? "enabled" : "disabled"}
     const fileJob = fileJobs[fi];
 
     let appliedCount = 0;
-    let skippedCount = 0;
-    let failedCount = 0;
     for (const r of results) {
       if (r.applied) appliedCount++;
-      else if (r.error) failedCount++;
-      else skippedCount++;
+      else if (r.error) totalFailed++;
+      else totalSkipped++;
     }
+    totalApplied += appliedCount;
 
     const resolved = processors[fi].getResolvedContent(ctx.lineEnding);
     const allResolved =
-      skippedCount === 0 && failedCount === 0 && !resolved.hasConflictMarkers;
+      appliedCount === results.length && !resolved.hasConflictMarkers;
     const content = resolved.content;
 
     // Create backup if enabled
@@ -1408,41 +1423,64 @@ ${style.label("Fallback:")}    ${args.fallback ? "enabled" : "disabled"}
     await fs.writeFile(ctx.filePath, content, "utf-8");
 
     if (allResolved) {
-      // Stage fully resolved files
-      try {
-        await new GitRepo(cwd).stage(ctx.relativePath);
+      await stage(ctx);
+      if (staged.has(ctx)) {
         fileJob.update({ message: "resolved & staged" });
-      } catch {
-        fileJob.warn("resolved but git add failed");
       }
     } else {
-      unresolvedFiles.push(ctx);
+      needsFallback.push(ctx);
       fileJob.update({
         message: `${appliedCount}/${results.length} hunks resolved`,
       });
     }
 
     fileJob.done();
-
-    fileResults.push({
-      filePath: ctx.filePath,
-      relativePath: ctx.relativePath,
-      appliedCount,
-      skippedCount,
-      failedCount,
-      totalHunks: results.length,
-      allResolved,
-      content,
-    });
   }
 
   batchJob.done();
 
-  // Step 7: Print summary
-  const totalApplied = fileResults.reduce((s, r) => s + r.appliedCount, 0);
-  const totalSkipped = fileResults.reduce((s, r) => s + r.skippedCount, 0);
-  const totalFailed = fileResults.reduce((s, r) => s + r.failedCount, 0);
-  const resolvedFileCount = fileResults.filter((r) => r.allResolved).length;
+  // Step 7: Launch fallback tool for unresolved files (if enabled)
+  if (needsFallback.length > 0 && args.fallback) {
+    const { cmd } = await resolveFallbackMergeTool();
+    if (cmd) {
+      const tempDir = path.join(cwd, ".ai-merge-fallback-tmp");
+      await fs.mkdir(tempDir, { recursive: true });
+      try {
+        for (const ctx of needsFallback) {
+          info(`Launching fallback for ${ctx.relativePath}...`);
+          const { base, local, remote } = await extractStagesForFallback(
+            cwd,
+            ctx.relativePath,
+            tempDir
+          );
+          if (
+            await launchFallbackMergeTool(
+              cmd,
+              base,
+              local,
+              remote,
+              ctx.filePath
+            )
+          ) {
+            await stage(ctx);
+          }
+        }
+      } finally {
+        await fs
+          .rm(tempDir, { recursive: true, force: true })
+          .catch(() => undefined);
+      }
+    } else {
+      warn("No fallback merge tool configured. Unresolved files remain.");
+    }
+  }
+
+  // Step 8: Report final file outcomes separately from AI hunk statistics.
+  const remaining = new Set(await discoverConflictedFiles(cwd));
+  const unresolvedFiles = fileContexts.filter(
+    (ctx) => !staged.has(ctx) || remaining.has(ctx.filePath)
+  );
+  const resolvedFileCount = fileContexts.length - unresolvedFiles.length;
 
   const skippedSection = () => {
     if (skippedFiles.length === 0) return "";
@@ -1466,87 +1504,24 @@ ${style.label("Fallback:")}    ${args.fallback ? "enabled" : "disabled"}
 ${style.line()}
   ${style.heading("BATCH RESULTS")}
 ${style.line()}
-${style.label("Files:")}    ${style.success(resolvedFileCount.toString())} resolved / ${fileResults.length} total${skippedFiles.length > 0 ? ` (${skippedFiles.length} skipped)` : ""}
-${style.label("Hunks:")}    ${style.success(totalApplied.toString())} applied, ${style.highlight(totalSkipped.toString())} skipped, ${colors.red(totalFailed.toString())} failed
+${style.label("Files:")}    ${style.success(resolvedFileCount.toString())} resolved / ${conflictedFiles.length} total${skippedFiles.length > 0 ? ` (${skippedFiles.length} skipped)` : ""}
+${style.label("AI hunks:")} ${style.success(totalApplied.toString())} applied, ${style.highlight(totalSkipped.toString())} skipped, ${colors.red(totalFailed.toString())} failed
 ${style.line()}
 ${skippedSection()}${unresolvedSection()}`
   );
 
-  // Step 8: Launch fallback tool for unresolved files (if enabled)
-  if (unresolvedFiles.length > 0 && args.fallback) {
-    const { cmd } = await resolveFallbackMergeTool();
-    if (cmd) {
-      const tempDir = path.join(cwd, ".ai-merge-fallback-tmp");
-      await fs.mkdir(tempDir, { recursive: true });
-
-      try {
-        for (const ctx of unresolvedFiles) {
-          info(`Launching fallback for ${ctx.relativePath}...`);
-          const stages = await extractStagesForFallback(
-            cwd,
-            ctx.relativePath,
-            tempDir
-          );
-          const { command, env } = applyMergeToolArgs(
-            cmd,
-            stages.base,
-            stages.local,
-            stages.remote,
-            ctx.filePath
-          );
-          await exec(command, {
-            mode: "passthrough",
-            ignoreExitCode: true,
-            env,
-          });
-
-          // Check if resolved after fallback and stage if so
-          const postContent = await fs.readFile(ctx.filePath, "utf-8");
-          if (!postContent.includes("<<<<<<<")) {
-            try {
-              await new GitRepo(cwd).stage(ctx.relativePath);
-              info(`${ctx.relativePath}: resolved by fallback, staged`);
-            } catch {
-              // Ignore staging errors
-            }
-          }
-        }
-      } finally {
-        // Clean up temp directory
-        await fs
-          .rm(tempDir, { recursive: true, force: true })
-          .catch(() => undefined);
-      }
-    } else if (unresolvedFiles.length > 0) {
-      warn("No fallback merge tool configured. Unresolved files remain.");
-    }
-  }
-
-  // Step 9: Clean up prompts if requested
-  if (args.cleanPrompts) {
-    const promptDir = path.join(cwd, ".ai-merge-prompts");
-    try {
-      await fs.rm(promptDir, { recursive: true, force: true });
-      info("Cleaned up .ai-merge-prompts folder");
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
-
-  // Exit based on final state
-  if (unresolvedFiles.length === 0 && skippedFiles.length === 0) {
-    info("All conflicts resolved successfully");
-    process.exit(0);
-  } else {
-    process.exit(1);
-  }
+  return (
+    remaining.size === 0 &&
+    unresolvedFiles.length === 0 &&
+    skippedFiles.length === 0
+  );
 }
 
 // =============================================================================
 // Main Workflow (Single-File Mode)
 // =============================================================================
 
-async function mainSingle(): Promise<void> {
+async function mainSingle(): Promise<boolean> {
   // Print processing header
   print(
     () => `
@@ -1572,18 +1547,7 @@ ${style.label("Retry limit:")}     ${args.retryLimit}
 
   if (isBinaryContent(mergedContent)) {
     warn("Binary file detected.");
-    if (
-      args.fallback &&
-      (await launchFallbackMergeTool(
-        args.base,
-        args.local,
-        args.remote,
-        args.merged
-      ))
-    ) {
-      process.exit(0);
-    }
-    process.exit(1);
+    return resolveSingleWithFallback();
   }
 
   const lineEnding = detectLineEnding(mergedContent);
@@ -1593,18 +1557,7 @@ ${style.label("Retry limit:")}     ${args.retryLimit}
   const parseResult = parseConflictedFile(mergedLines);
   if (!parseResult.success) {
     warn(`Failed to parse conflicts: ${parseResult.error}`);
-    if (
-      args.fallback &&
-      (await launchFallbackMergeTool(
-        args.base,
-        args.local,
-        args.remote,
-        args.merged
-      ))
-    ) {
-      process.exit(0);
-    }
-    process.exit(1);
+    return resolveSingleWithFallback();
   }
 
   const mergeInfo = parseResult.info;
@@ -1650,7 +1603,7 @@ ${style.label("Retry limit:")}     ${args.retryLimit}
   print(
     () => `
 ${style.line()}
-  ${style.heading("RESULTS")}
+  ${style.heading("AI HUNK RESULTS")}
 ${style.line()}
 ${style.label("Applied:")} ${result.appliedCount.toString()}
 ${style.label("Skipped:")} ${result.skippedCount.toString()}
@@ -1670,38 +1623,7 @@ ${style.line()}
   await fs.writeFile(args.merged, result.content, "utf-8");
 
   // Step 8: Handle unresolved hunks
-  if (!result.allResolved) {
-    if (args.fallback) {
-      info("Some conflicts remain unresolved. Launching fallback tool...");
-      if (
-        await launchFallbackMergeTool(
-          args.base,
-          args.local,
-          args.remote,
-          args.merged
-        )
-      ) {
-        process.exit(0);
-      }
-    } else {
-      info("Some conflicts remain unresolved.");
-    }
-    process.exit(1);
-  }
-
-  // Clean up prompt files if requested
-  if (args.cleanPrompts) {
-    const promptDir = path.join(args.workingDirectory, ".ai-merge-prompts");
-    try {
-      await fs.rm(promptDir, { recursive: true, force: true });
-      info("Cleaned up .ai-merge-prompts folder");
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
-
-  // All hunks resolved successfully
-  info("All conflicts resolved successfully");
+  return result.allResolved || resolveSingleWithFallback();
 }
 
 // =============================================================================
@@ -1729,16 +1651,24 @@ async function main(): Promise<void> {
     ui.warn(m)
   );
 
-  // Dispatch based on mode
-  if (args.mergeAll) {
-    return mainBatch();
+  const success = args.mergeAll ? await mainBatch() : await mainSingle();
+  if (!success) {
+    fatal("Some conflicts remain unresolved.");
   }
 
-  return mainSingle();
+  if (args.cleanPrompts) {
+    const promptDir = path.join(args.workingDirectory, ".ai-merge-prompts");
+    try {
+      await fs.rm(promptDir, { recursive: true, force: true });
+      info("Cleaned up .ai-merge-prompts folder");
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+  info("All conflicts resolved successfully");
 }
 
 // Run
 main().catch((e: unknown) => {
-  const err = e as { message?: string };
-  error(`Fatal error: ${err.message ?? "Unknown error"}`);
+  fatal(`Fatal error: ${e instanceof Error ? e.message : String(e)}`);
 });

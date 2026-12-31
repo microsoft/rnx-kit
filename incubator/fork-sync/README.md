@@ -57,6 +57,12 @@ fork-sync --dep <name> --mergetool git
 fork-sync --dep <name> --clean --no-sync
 ```
 
+When a sync pauses, resolve and stage the conflicts in `.sync/<name>/`, then
+run `fork-sync --dep <name> --continue`. The checkpoint remembers the target
+even if you used `--branch` to switch branches. If the merge commit fails,
+fix the Git error and retry `--continue`. A merge you already committed in the
+work folder does not need to be committed again.
+
 ### ai-merge
 
 Designed to integrate with Git's `mergetool` system:
@@ -64,6 +70,11 @@ Designed to integrate with Git's `mergetool` system:
 ```sh
 ai-merge --base $BASE --local $LOCAL --remote $REMOTE --merged $MERGED
 ```
+
+`ai-merge` exits nonzero for invalid input or unresolved conflicts. A fallback
+tool must exit successfully and leave no conflict markers in text files.
+In `--merge-all` mode, the final file count includes fallback resolutions only
+after staging succeeds. Skipped or unstaged files also cause a nonzero exit.
 
 ## Configuration
 

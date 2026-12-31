@@ -370,6 +370,8 @@ interface SyncCheckpoint {
   manifestPath: string;
   upstream: {
     repo: string;
+    /** Branch in sync-config.json before a possible --branch override. */
+    configBranch?: string;
     branch: string;
     targetCommit: string;
     baseCommit: string;
@@ -832,7 +834,7 @@ ${style.line()}
 
     const depName = this.config.name;
     const shortCommit = this.targetCommit.slice(0, 8);
-    const refName = this.targetTag || this.args.branch || this.config.branch;
+    const refName = this.targetTag || this.targetBranch;
     const prBranch = `fork-sync/${depName}`;
     const prTitle = `fork-sync: sync ${depName} to ${shortCommit} (${refName})`;
     const prBody = this.prNotes ?? "";
@@ -1755,9 +1757,18 @@ ${style.line()}
     );
 
     job.step("Running git merge...");
-    const mergeClean = await this.syncRepo.merge(this.targetMergeBranch, {
-      strategy: "histogram",
-    });
+    let mergeClean: boolean;
+    try {
+      mergeClean = await this.syncRepo.merge(this.targetMergeBranch, {
+        strategy: "histogram",
+      });
+    } catch (err) {
+      job.done({
+        state: "failed",
+        message: () => `${label()} git merge failed`,
+      });
+      throw err;
+    }
     if (!mergeClean) {
       // Merge may fail with conflicts, which is expected
       job.done({
@@ -1797,28 +1808,36 @@ ${style.line()}
   }
 
   /**
-   * Commit the merge if there are staged changes and no conflicts.
+   * A merge resolved entirely in favor of ours can have an empty staged diff.
+   * Conversely, an already committed merge may have untracked checkpoint files.
    */
-  private async commitMergeIfNeeded(): Promise<boolean> {
+  private async commitMergeIfNeeded(): Promise<void> {
     const label = () => style.label("Commit merge:");
     using job = jobs.addJob("commit-merge", () => `${label()} checking...`);
 
-    job.step("Checking for staged changes...");
-    const status = await this.syncRepo.statusPorcelain();
-    if (!status) {
-      job.done(() => `${label()} nothing to commit`);
-      return false;
+    if (await this.syncRepo.hasCommit("MERGE_HEAD")) {
+      job.step("Committing resolved merge...");
+      try {
+        await this.syncRepo.commitNoEdit();
+      } catch (err) {
+        job.done({
+          state: "failed",
+          message: () => `${label()} commit failed`,
+        });
+        throw err;
+      }
+      job.done(() => `${label()} merge committed`);
+      return;
     }
 
-    job.step("Committing resolved merge...");
-    const committed = await this.syncRepo.commitNoEdit();
-    if (!committed) {
-      job.done({ state: "failed", message: () => `${label()} commit failed` });
-      return false;
+    if (
+      !(await this.syncRepo.mergeBaseIsAncestor(this.targetMergeBranch, "HEAD"))
+    ) {
+      return fatal(
+        `No merge in progress and ${this.targetMergeBranch} has not been merged. Run --abort and start again.`
+      );
     }
-
-    job.done(() => `${label()} merge committed`);
-    return true;
+    job.done(() => `${label()} nothing to commit`);
   }
 
   /**
@@ -1912,12 +1931,13 @@ ${style.line()}
     const newTag = this.targetTag ?? "";
     const totalChanges = changes.added + changes.modified + changes.deleted;
 
-    // Skip writes when this sync was a true no-op: same commit, same tag, no
+    // Skip writes when this sync was a true no-op: same commit, branch and tag, no
     // file deltas, and sync-config.json was already populated (first-ever
     // syncs always write so the file gets initialized).
     if (
       this.config.baseCommit &&
       this.targetCommit === this.config.baseCommit &&
+      this.targetBranch === this.config.branch &&
       (this.config.tag ?? "") === newTag &&
       totalChanges === 0
     ) {
@@ -1933,7 +1953,7 @@ ${style.line()}
     job.step("Updating sync config...");
     await saveSyncConfig(this.localPath, {
       repo: this.config.repo,
-      branch: this.args.branch ?? this.config.branch,
+      branch: this.targetBranch,
       commit: this.targetCommit,
       ...(this.config.subDir ? { subDir: this.config.subDir } : {}),
       ...(this.config.sparsePaths.length
@@ -2009,7 +2029,7 @@ ${style.line()}
     const commits = await this.getUpstreamCommits();
     const shortBase = this.config.baseCommit.slice(0, 8);
     const shortTarget = this.targetCommit.slice(0, 8);
-    const refName = this.targetTag || this.args.branch || this.config.branch;
+    const refName = this.targetTag || this.targetBranch;
     const repoUrl = this.config.repo.replace(/\.git$/, "");
 
     const lines: string[] = [];
@@ -2164,7 +2184,19 @@ ${style.line()}
     if (this.config.repo !== checkpoint.upstream.repo) {
       return fatal(`Sync config repo changed since sync started.`);
     }
-    if (this.config.branch !== checkpoint.upstream.branch) {
+    const { configBranch, branch } = checkpoint.upstream;
+    if (this.args.branch !== undefined && this.args.branch !== branch) {
+      return fatal(
+        `Cannot change --branch while continuing a sync to '${branch}'.`
+      );
+    }
+    // Older checkpoints only saved the target. Repeating the original
+    // --branch override lets them be resumed without editing the config.
+    if (
+      configBranch !== undefined
+        ? this.config.branch !== configBranch
+        : (this.args.branch ?? this.config.branch) !== branch
+    ) {
       return fatal(`Sync config branch changed since sync started.`);
     }
     if (this.config.baseCommit !== checkpoint.upstream.baseCommit) {
@@ -2225,6 +2257,7 @@ ${style.line()}
       manifestPath: this.config.manifestPath,
       upstream: {
         repo: this.config.repo,
+        configBranch: this.config.branch,
         branch: this.targetBranch,
         targetCommit: this.targetCommit,
         baseCommit: this.config.baseCommit,

@@ -37,7 +37,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { exists, normalizePath } from "./fs.ts";
-import { spawn, type OutputChunk } from "./proc.ts";
+import { ExecError, spawn, type OutputChunk } from "./proc.ts";
 
 // =============================================================================
 // Types
@@ -137,7 +137,7 @@ export class GitRepo {
   async statusPorcelain(pathspec?: string): Promise<string> {
     const args = ["status", "--porcelain"];
     if (pathspec) args.push(pathspec);
-    return spawn("git", args, { cwd: this.dir, fallback: "" });
+    return spawn("git", args, { cwd: this.dir });
   }
 
   /** Resolve a ref to its commit hash. Returns empty string on failure. */
@@ -235,7 +235,7 @@ export class GitRepo {
     const args = ["diff", "-z", "--name-only"];
     if (opts?.cached) args.push("--cached");
     if (opts?.diffFilter) args.push(`--diff-filter=${opts.diffFilter}`);
-    const output = await spawn("git", args, { cwd: this.dir, fallback: "" });
+    const output = await spawn("git", args, { cwd: this.dir });
     return output.split("\0").filter((f) => f.length > 0);
   }
 
@@ -497,13 +497,9 @@ export class GitRepo {
     await spawn("git", ["commit", "-m", message], { cwd: this.dir });
   }
 
-  /** Commit with --no-edit (for merge commits). Returns false if commit failed. */
-  async commitNoEdit(): Promise<boolean> {
-    const result = await spawn("git", ["commit", "--no-edit"], {
-      cwd: this.dir,
-      fallback: "failed",
-    });
-    return result !== "failed";
+  /** Complete a pending merge using Git's merge message. */
+  async commitNoEdit(): Promise<void> {
+    await spawn("git", ["commit", "--no-edit"], { cwd: this.dir });
   }
 
   /**
@@ -513,11 +509,20 @@ export class GitRepo {
   async merge(branch: string, opts?: { strategy?: string }): Promise<boolean> {
     const args = ["merge", branch, "--no-edit"];
     if (opts?.strategy) args.push("-X", opts.strategy);
-    const result = await spawn("git", args, {
-      cwd: this.dir,
-      fallback: "conflicts",
-    });
-    return result !== "conflicts";
+    try {
+      await spawn("git", args, { cwd: this.dir });
+      return true;
+    } catch (err) {
+      // Exit 1 can also mean e.g. a rejected pre-merge-commit hook.
+      if (
+        err instanceof ExecError &&
+        err.exitCode === 1 &&
+        (await this.diffNameOnly({ diffFilter: "U" })).length > 0
+      ) {
+        return false;
+      }
+      throw err;
+    }
   }
 
   /** Push a branch to remote. */
@@ -989,7 +994,7 @@ export async function getChangeStats(
   const status = await spawn(
     "git",
     ["status", "--porcelain", "--untracked-files=all", "--", pathspec],
-    { cwd: repo.dir, fallback: "" }
+    { cwd: repo.dir }
   );
   if (!status) return { modified: 0, added: 0, deleted: 0 };
 

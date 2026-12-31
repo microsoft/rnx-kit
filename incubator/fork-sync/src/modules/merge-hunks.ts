@@ -166,6 +166,16 @@ function isRemoteMarker(line: string): boolean {
   return line.startsWith(">>>>>>>");
 }
 
+/** Check for leftover markers, including fragments of a partially edited hunk. */
+export function isConflictMarker(line: string): boolean {
+  return (
+    isLocalMarker(line) ||
+    isBaseMarker(line) ||
+    isSeparatorMarker(line) ||
+    isRemoteMarker(line)
+  );
+}
+
 // =============================================================================
 // Main parser
 // =============================================================================
@@ -629,10 +639,7 @@ export function getResolved(info: MergeInfo): ResolvedResult {
   result.push(...info.merged.slice(currentPos));
 
   // Check if any conflict markers remain in the resolved content
-  const hasConflictMarkers = result.some(
-    (line) =>
-      isLocalMarker(line) || isSeparatorMarker(line) || isRemoteMarker(line)
-  );
+  const hasConflictMarkers = result.some(isConflictMarker);
 
   return { lines: result, isComplete, hasConflictMarkers };
 }

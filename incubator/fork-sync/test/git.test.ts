@@ -10,6 +10,7 @@ import { normalizePath } from "../src/modules/fs.ts";
 import {
   GitRepo,
   getAllowedRelativePaths,
+  getChangeStats,
   listFilesWithExclusions,
   parseGitmodulesConfig,
   parseLsRemoteRef,
@@ -401,6 +402,17 @@ describe("GitRepo sparse checkout", () => {
       "base/a.cc",
       "tools/t.py",
     ]);
+  });
+});
+
+describe("GitRepo merge checks", () => {
+  it("does not mistake failed status or diff commands for a clean index", async () => {
+    repo = await initRepoWithFiles(tempDir, { a: "a" });
+    writeFile(path.join(tempDir, ".git", "index"), "invalid");
+    await assert.rejects(repo.statusPorcelain());
+    await assert.rejects(getChangeStats(repo, "."));
+    await assert.rejects(repo.diffNameOnly({ diffFilter: "U" }));
+    await assert.rejects(repo.getMergeResult());
   });
 });
 

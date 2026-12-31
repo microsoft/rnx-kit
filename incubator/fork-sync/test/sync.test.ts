@@ -13,6 +13,7 @@
  */
 
 import assert from "node:assert";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -324,6 +325,138 @@ after(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+describe("ai-merge", () => {
+  let script: string;
+
+  before(() => {
+    // A template without a resolution section forces fallback without invoking
+    // any provider. Keep it beside a private copy of the source or compiled CLI.
+    const src = path.join(root, "src");
+    fs.cpSync(path.dirname(SYNC_SCRIPT), src, { recursive: true });
+    script = path.join(src, `ai-merge${path.extname(SYNC_SCRIPT)}`);
+    write(root, {
+      "package.json": '{"type":"module"}',
+      "ai-merge-prompt.md": '<!-- PROMPT: {"section":"file-type"} -->\n',
+    });
+  });
+
+  function run(cwd: string, ...args: string[]) {
+    return spawnSync(
+      process.execPath,
+      [script, "--log-level", "none", "--retry-limit", "0", ...args],
+      { cwd, env: { ...process.env, ...gitEnv }, encoding: "utf8" }
+    );
+  }
+
+  it("reports argument and fatal errors on stderr even with logging disabled", () => {
+    const missing = run(root);
+    assert.strictEqual(missing.status, 1);
+    assert.match(missing.stderr, /Missing required arguments/);
+    const invalid = run(root, "--merge-all", "--concurrency", "0");
+    assert.strictEqual(invalid.status, 1);
+    assert.match(invalid.stderr, /Invalid --concurrency/);
+    const unknown = run(root, "--unknown");
+    assert.strictEqual(unknown.status, 1);
+    assert.match(unknown.stderr, /Fatal error: .*--unknown/);
+  });
+
+  async function setupFallback(dir: string): Promise<void> {
+    await initServer(dir);
+    await git(dir, "config", "merge.fallbackTool", "fixture");
+    await git(
+      dir,
+      "config",
+      "mergetool.fixture.cmd",
+      "node fallback.cjs $MERGED"
+    );
+  }
+
+  const conflict = lines(
+    "<<<<<<< ours",
+    "ours",
+    "=======",
+    "theirs",
+    ">>>>>>> theirs"
+  );
+  const resolve = `require("node:fs").writeFileSync(process.argv[2], "resolved\\n");`;
+
+  it("requires a successful fallback and marker-free output in single-file mode", async () => {
+    const dir = path.join(root, "single");
+    await setupFallback(dir);
+    const single = () =>
+      run(
+        dir,
+        "--base",
+        "base",
+        "--local",
+        "local",
+        "--remote",
+        "remote",
+        "--merged",
+        "merged"
+      );
+    write(dir, {
+      base: "base",
+      local: "ours",
+      remote: "theirs",
+      merged: conflict,
+      "fallback.cjs": "",
+    });
+    const unchanged = single();
+    assert.strictEqual(unchanged.status, 1);
+    assert.match(unchanged.stderr, /conflict markers remain/);
+
+    write(dir, { "fallback.cjs": `${resolve} process.exit(2);` });
+    const failed = single();
+    assert.strictEqual(failed.status, 1);
+    assert.match(failed.stderr, /fallback failed/);
+
+    write(dir, { merged: conflict, "fallback.cjs": resolve });
+    const success = single();
+    assert.strictEqual(success.status, 0, success.stderr);
+    assert.strictEqual(read(dir, "merged"), "resolved\n");
+  });
+
+  it("counts only successful, staged batch resolutions and retries unmerged files", async () => {
+    const dir = path.join(root, "batch");
+    await setupFallback(dir);
+    await commit(dir, "base", { a: "base\n", b: "base\n" });
+    await git(dir, "checkout", "-b", "other");
+    await commit(dir, "other", { a: "other\n", b: "other\n" });
+    await git(dir, "checkout", "main");
+    await commit(dir, "local", { a: "local\n", b: "local\n" });
+    await assert.rejects(git(dir, "merge", "other"));
+    const original = read(dir, "b")!;
+    write(dir, {
+      "fallback.cjs": `${resolve} if (process.argv[2].endsWith("b")) process.exit(2);`,
+    });
+    const partial = run(dir, "--merge-all");
+    assert.strictEqual(partial.status, 1);
+    assert.match(partial.stdout, /1 resolved \/ 2 total/);
+    assert.strictEqual(
+      await git(dir, "diff", "--name-only", "--diff-filter=U"),
+      "b"
+    );
+
+    write(dir, { b: original, "fallback.cjs": resolve, ".git/index.lock": "" });
+    const locked = run(dir, "--merge-all");
+    assert.strictEqual(locked.status, 1);
+    assert.match(locked.stderr, /git add failed/);
+    assert.match(locked.stdout, /0 resolved \/ 1 total/);
+
+    write(dir, { b: original, ".git/index.lock": null });
+    const resolved = run(dir, "--merge-all");
+    assert.strictEqual(resolved.status, 0, resolved.stderr);
+    assert.match(resolved.stdout, /1 resolved \/ 1 total/);
+    assert.doesNotMatch(resolved.stdout, /Unresolved files/);
+    assert.strictEqual(await git(dir, "show", ":b"), "resolved");
+    assert.strictEqual(
+      await git(dir, "diff", "--name-only", "--diff-filter=U"),
+      ""
+    );
+  });
+});
+
 describe("sync (snapshot mode, submodules, keepLocalDeletions)", () => {
   let fx: Fixture;
   let mainDir: string;
@@ -626,6 +759,15 @@ describe("sync (snapshot mode, conflicts and --continue)", () => {
     });
     await git(syncDir, "add", "base/x.cc", "third_party/foo/src/include/a.h");
 
+    const checkpoint = read(syncDir, ".sync-checkpoint.json");
+    write(syncDir, { ".git/index.lock": "" });
+    const blocked = await runSync(mainDir, ["--continue"]);
+    assert.ok(!blocked.ok, blocked.output);
+    assert.match(blocked.output, /index\.lock/);
+    assert.strictEqual(read(syncDir, ".sync-checkpoint.json"), checkpoint);
+    assert.strictEqual(await git(mainDir, "status", "--porcelain"), "");
+    write(syncDir, { ".git/index.lock": null });
+
     const resumed = await runSync(mainDir, ["--continue"]);
     assert.ok(resumed.ok, resumed.output);
     assert.strictEqual(
@@ -852,6 +994,80 @@ describe("sync (config validation)", () => {
 });
 
 describe("sync (history mode)", () => {
+  it("stops on a non-conflict merge failure and resumes a manually committed branch override", async () => {
+    const upstream = path.join(root, "branch-upstream.git");
+    const mainDir = path.join(root, "branch-main");
+    const libDir = path.join(mainDir, "deps/lib");
+    const syncDir = path.join(mainDir, ".sync/lib");
+    await initServer(upstream);
+    await commit(upstream, "base", { a: "base\n" });
+    await createMainRepo(mainDir, {
+      repo: url(upstream),
+      branch: "main",
+      tag: "",
+      lastSync: "",
+    });
+    const initial = await runSync(mainDir, []);
+    assert.ok(initial.ok, initial.output);
+    write(libDir, { a: "local\n" });
+    await commitAll(mainDir, "vendor with local edits");
+
+    await git(upstream, "checkout", "-b", "release");
+    await commit(upstream, "add b", { b: "new\n" });
+    await git(syncDir, "config", "merge.ff", "only");
+    const failed = await runSync(mainDir, ["--branch", "release"]);
+    assert.ok(!failed.ok, failed.output);
+    assert.match(failed.output, /git merge failed/);
+    assert.strictEqual(await git(mainDir, "status", "--porcelain"), "");
+    assert.strictEqual(read(syncDir, ".sync-checkpoint.json"), null);
+
+    await git(syncDir, "config", "--unset", "merge.ff");
+    const target = await commit(upstream, "conflict", { a: "upstream\n" });
+    const paused = await runSync(mainDir, ["--branch", "release"]);
+    assert.ok(paused.ok, paused.output);
+    assert.ok(read(syncDir, ".sync-checkpoint.json"));
+    write(syncDir, { a: "merged\n" });
+    await git(syncDir, "add", "a");
+    await git(syncDir, "commit", "--no-edit");
+    const head = await git(syncDir, "rev-parse", "HEAD");
+
+    const wrong = await runSync(mainDir, ["--continue", "--branch", "main"]);
+    assert.ok(!wrong.ok, wrong.output);
+    assert.match(wrong.output, /--branch/);
+    const original = read(libDir, "sync-config.json")!;
+    write(libDir, {
+      "sync-config.json": JSON.stringify({
+        ...JSON.parse(original),
+        branch: "release",
+      }),
+    });
+    const changed = await runSync(mainDir, ["--continue"]);
+    assert.ok(!changed.ok, changed.output);
+    assert.match(changed.output, /config branch changed/);
+    write(libDir, { "sync-config.json": original });
+
+    const resumed = await runSync(mainDir, ["--continue"]);
+    assert.ok(resumed.ok, resumed.output);
+    assert.strictEqual(await git(syncDir, "rev-parse", "HEAD"), head);
+    assert.strictEqual(read(libDir, "a"), "merged\n");
+    assert.strictEqual(read(libDir, "b"), "new\n");
+    assert.strictEqual(read(syncDir, ".sync-checkpoint.json"), null);
+    const config = JSON.parse(read(libDir, "sync-config.json")!);
+    assert.strictEqual(config.branch, "release");
+    assert.strictEqual(config.commit, target);
+    assert.match(read(libDir, "sync-pr-notes.md")!, /branch: `release`/);
+
+    // A branch-only change at the same SHA is not a no-op.
+    await commitAll(mainDir, "vendor release");
+    await git(upstream, "branch", "stable");
+    const switched = await runSync(mainDir, ["--branch", "stable"]);
+    assert.ok(switched.ok, switched.output);
+    assert.strictEqual(
+      JSON.parse(read(libDir, "sync-config.json")!).branch,
+      "stable"
+    );
+  });
+
   it("fetches a tag that is not reachable from fetched branches", async () => {
     const base = path.join(root, "history");
     fs.mkdirSync(base);
