@@ -1,0 +1,6 @@
+{
+  "base": "base\n",
+  "local": "local\n",
+  "remote": "upstream\n",
+  "merged": "<<<<<<< ours\nlocal\n=======\nupstream\n>>>>>>> theirs\n"
+}

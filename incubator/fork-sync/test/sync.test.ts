@@ -291,6 +291,13 @@ async function commitAll(dir: string, message: string): Promise<void> {
   await git(dir, "commit", "--quiet", "--allow-empty", "-m", message);
 }
 
+// The Git and CLI subprocesses need writable copies of the recovery fixtures.
+const recovery = path.resolve("test/__fixtures__/recovery");
+const versions = JSON.parse(read(recovery, "versions.json")!) as Record<
+  string,
+  string
+>;
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -334,10 +341,11 @@ describe("ai-merge", () => {
     const src = path.join(root, "src");
     fs.cpSync(path.dirname(SYNC_SCRIPT), src, { recursive: true });
     script = path.join(src, `ai-merge${path.extname(SYNC_SCRIPT)}`);
-    write(root, {
-      "package.json": '{"type":"module"}',
-      "ai-merge-prompt.md": '<!-- PROMPT: {"section":"file-type"} -->\n',
-    });
+    write(root, { "package.json": '{"type":"module"}' });
+    fs.copyFileSync(
+      path.join(recovery, "ai-merge-prompt.md"),
+      path.join(root, "ai-merge-prompt.md")
+    );
   });
 
   function run(cwd: string, ...args: string[]) {
@@ -360,25 +368,26 @@ describe("ai-merge", () => {
     assert.match(unknown.stderr, /Fatal error: .*--unknown/);
   });
 
-  async function setupFallback(dir: string): Promise<void> {
-    await initServer(dir);
-    await git(dir, "config", "merge.fallbackTool", "fixture");
+  async function setFallback(
+    dir: string,
+    mode: "unchanged" | "fail" | "partial" | "resolve"
+  ): Promise<void> {
     await git(
       dir,
       "config",
       "mergetool.fixture.cmd",
-      "node fallback.cjs $MERGED"
+      `node fallback.cjs $MERGED ${mode}`
     );
   }
 
-  const conflict = lines(
-    "<<<<<<< ours",
-    "ours",
-    "=======",
-    "theirs",
-    ">>>>>>> theirs"
-  );
-  const resolve = `require("node:fs").writeFileSync(process.argv[2], "resolved\\n");`;
+  async function setupFallback(dir: string): Promise<void> {
+    await initServer(dir);
+    await git(dir, "config", "merge.fallbackTool", "fixture");
+    fs.copyFileSync(
+      path.join(recovery, "fallback.cjs"),
+      path.join(dir, "fallback.cjs")
+    );
+  }
 
   it("requires a successful fallback and marker-free output in single-file mode", async () => {
     const dir = path.join(root, "single");
@@ -395,23 +404,19 @@ describe("ai-merge", () => {
         "--merged",
         "merged"
       );
-    write(dir, {
-      base: "base",
-      local: "ours",
-      remote: "theirs",
-      merged: conflict,
-      "fallback.cjs": "",
-    });
+    write(dir, versions);
+    await setFallback(dir, "unchanged");
     const unchanged = single();
     assert.strictEqual(unchanged.status, 1);
     assert.match(unchanged.stderr, /conflict markers remain/);
 
-    write(dir, { "fallback.cjs": `${resolve} process.exit(2);` });
+    await setFallback(dir, "fail");
     const failed = single();
     assert.strictEqual(failed.status, 1);
     assert.match(failed.stderr, /fallback failed/);
 
-    write(dir, { merged: conflict, "fallback.cjs": resolve });
+    write(dir, { merged: versions.merged });
+    await setFallback(dir, "resolve");
     const success = single();
     assert.strictEqual(success.status, 0, success.stderr);
     assert.strictEqual(read(dir, "merged"), "resolved\n");
@@ -420,16 +425,14 @@ describe("ai-merge", () => {
   it("counts only successful, staged batch resolutions and retries unmerged files", async () => {
     const dir = path.join(root, "batch");
     await setupFallback(dir);
-    await commit(dir, "base", { a: "base\n", b: "base\n" });
+    await commit(dir, "base", { a: versions.base, b: versions.base });
     await git(dir, "checkout", "-b", "other");
-    await commit(dir, "other", { a: "other\n", b: "other\n" });
+    await commit(dir, "other", { a: versions.remote, b: versions.remote });
     await git(dir, "checkout", "main");
-    await commit(dir, "local", { a: "local\n", b: "local\n" });
+    await commit(dir, "local", { a: versions.local, b: versions.local });
     await assert.rejects(git(dir, "merge", "other"));
     const original = read(dir, "b")!;
-    write(dir, {
-      "fallback.cjs": `${resolve} if (process.argv[2].endsWith("b")) process.exit(2);`,
-    });
+    await setFallback(dir, "partial");
     const partial = run(dir, "--merge-all");
     assert.strictEqual(partial.status, 1);
     assert.match(partial.stdout, /1 resolved \/ 2 total/);
@@ -438,7 +441,8 @@ describe("ai-merge", () => {
       "b"
     );
 
-    write(dir, { b: original, "fallback.cjs": resolve, ".git/index.lock": "" });
+    await setFallback(dir, "resolve");
+    write(dir, { b: original, ".git/index.lock": "" });
     const locked = run(dir, "--merge-all");
     assert.strictEqual(locked.status, 1);
     assert.match(locked.stderr, /git add failed/);
@@ -1000,7 +1004,7 @@ describe("sync (history mode)", () => {
     const libDir = path.join(mainDir, "deps/lib");
     const syncDir = path.join(mainDir, ".sync/lib");
     await initServer(upstream);
-    await commit(upstream, "base", { a: "base\n" });
+    await commit(upstream, "base", { a: versions.base });
     await createMainRepo(mainDir, {
       repo: url(upstream),
       branch: "main",
@@ -1009,7 +1013,7 @@ describe("sync (history mode)", () => {
     });
     const initial = await runSync(mainDir, []);
     assert.ok(initial.ok, initial.output);
-    write(libDir, { a: "local\n" });
+    write(libDir, { a: versions.local });
     await commitAll(mainDir, "vendor with local edits");
 
     await git(upstream, "checkout", "-b", "release");
@@ -1022,7 +1026,7 @@ describe("sync (history mode)", () => {
     assert.strictEqual(read(syncDir, ".sync-checkpoint.json"), null);
 
     await git(syncDir, "config", "--unset", "merge.ff");
-    const target = await commit(upstream, "conflict", { a: "upstream\n" });
+    const target = await commit(upstream, "conflict", { a: versions.remote });
     const paused = await runSync(mainDir, ["--branch", "release"]);
     assert.ok(paused.ok, paused.output);
     assert.ok(read(syncDir, ".sync-checkpoint.json"));

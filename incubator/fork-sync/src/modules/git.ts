@@ -37,7 +37,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { exists, normalizePath } from "./fs.ts";
-import { ExecError, spawn, type OutputChunk } from "./proc.ts";
+import { ExecError, spawn } from "./proc.ts";
+import type { OutputChunk } from "./proc.ts";
 
 // =============================================================================
 // Types
