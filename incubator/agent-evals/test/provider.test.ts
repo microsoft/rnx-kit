@@ -1,4 +1,5 @@
-import { equal, rejects } from "node:assert/strict";
+import { deepEqual, equal, rejects } from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -188,6 +189,113 @@ describe("CopilotSessionProvider.callApi()", () => {
         provider.callApi("", { vars: { pullRequest } }),
         new Error(`Invalid pull request number: ${pullRequest}`)
       );
+    }
+  });
+
+  it("audits the start branch when a session amends its start commit without switching branches", async () => {
+    const start = 1700000000;
+    const sessionId = "amended-start-commit";
+    const prevHome = process.env["COPILOT_HOME"];
+    const prevCwd = process.cwd();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agent-evals-home-"));
+    const repo = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "agent-evals-repo-"))
+    );
+
+    const runGit = (time: number, ...args: string[]): string => {
+      const date = `${time} +0000`;
+      return execFileSync(
+        "git",
+        ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args],
+        {
+          cwd: repo,
+          encoding: "utf-8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_DATE: date,
+            GIT_COMMITTER_DATE: date,
+          },
+        }
+      );
+    };
+
+    const commitAt = (time: number, ...args: string[]): void => {
+      runGit(time, "add", "--all");
+      runGit(time, "commit", "--quiet", "--no-verify", "--no-gpg-sign", ...args);
+    };
+
+    try {
+      process.env["COPILOT_HOME"] = home;
+      process.chdir(repo);
+
+      runGit(start - 100, "init", "--quiet", "--initial-branch=main");
+      fs.writeFileSync(path.join(repo, "README.md"), "# repo\n");
+      commitAt(start - 100, "-m", "Initial commit");
+      runGit(start - 90, "checkout", "--quiet", "-b", "feature");
+      fs.writeFileSync(path.join(repo, "wip.txt"), "wip\n");
+      commitAt(start - 90, "-m", "WIP");
+      const headCommit = runGit(start, "rev-parse", "HEAD").trim();
+
+      fs.writeFileSync(path.join(repo, "new.txt"), "new\n");
+      commitAt(start + 10, "--amend", "-m", "Add feature");
+
+      const timestamp = (time: number) => new Date(time * 1000).toISOString();
+      const events = [
+        {
+          type: "session.start",
+          timestamp: timestamp(start),
+          data: {
+            context: { cwd: repo, gitRoot: repo, branch: "feature", headCommit },
+          },
+        },
+        {
+          type: "user.message",
+          timestamp: timestamp(start + 1),
+          data: { content: "Add new.txt to the commit" },
+        },
+        {
+          type: "assistant.message",
+          timestamp: timestamp(start + 30),
+          data: { content: "Done" },
+        },
+      ];
+      const dir = path.join(home, "session-state", sessionId);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, "events.jsonl"),
+        events.map((event) => JSON.stringify(event)).join("\n") + "\n"
+      );
+
+      const provider = new CopilotSessionProvider({
+        config: { repository: "owner/repo" },
+      });
+      const result = await provider.callApi("", {
+        vars: { copilotSession: sessionId },
+      });
+
+      equal("error" in result ? result.error : undefined, undefined);
+      if ("error" in result) {
+        return;
+      }
+
+      equal(result.metadata.branch, "feature");
+      equal(result.metadata.baseCommit, headCommit);
+      deepEqual(
+        result.output.files.map(({ path: filePath, status }) => ({
+          path: filePath,
+          status,
+        })),
+        [{ path: "new.txt", status: "added" }]
+      );
+    } finally {
+      process.chdir(prevCwd);
+      if (prevHome === undefined) {
+        delete process.env["COPILOT_HOME"];
+      } else {
+        process.env["COPILOT_HOME"] = prevHome;
+      }
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+      fs.rmSync(repo, { recursive: true, force: true, maxRetries: 3 });
     }
   });
 });
